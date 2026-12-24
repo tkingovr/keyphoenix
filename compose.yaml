@@ -1,0 +1,45 @@
+# Keyphoenix and its database. See README.md for the two setup commands.
+services:
+  keyphoenix:
+    build: .
+    image: keyphoenix:local
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+    ports:
+      # Only this computer can connect. To serve others, put an HTTPS proxy in
+      # front and set KEYPHOENIX_PUBLIC_URL; see docs/install.md.
+      - "127.0.0.1:8080:8080"
+    environment:
+      KEYPHOENIX_PUBLIC_URL: ${KEYPHOENIX_PUBLIC_URL:-http://localhost:8080}
+      KEYPHOENIX_TRUSTED_PROXIES: ${KEYPHOENIX_TRUSTED_PROXIES:-}
+      KEYPHOENIX_DATABASE_URL_FILE: /run/secrets/database_url
+      KEYPHOENIX_MASTER_KEY_FILE: /run/secrets/master_key
+      KEYPHOENIX_SETUP_TOKEN_FILE: /run/secrets/setup_token
+      KEYPHOENIX_CHECKPOINT_FILE: /data/audit-checkpoints.jsonl
+    secrets: [database_url, master_key, setup_token]
+    volumes: [checkpoints:/data]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: keyphoenix
+      POSTGRES_DB: keyphoenix
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_password
+    secrets: [database_password]
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U keyphoenix"]
+      interval: 5s
+      retries: 12
+secrets:
+  database_url: {file: ./secrets/database_url}
+  database_password: {file: ./secrets/database_password}
+  master_key: {file: ./secrets/master_key}
+  setup_token: {file: ./secrets/setup_token}
+volumes:
+  database:
+  checkpoints:
