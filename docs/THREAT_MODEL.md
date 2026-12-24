@@ -54,6 +54,7 @@ flowchart LR
   D --> DB
   X --> DB
   W --> K
+  D --> K
   D -->|read identity| G
   X -->|write identity| G
   AI -->|redacted text only| G
