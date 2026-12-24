@@ -1,0 +1,345 @@
+# Keyphoenix threat model
+
+| | |
+|---|---|
+| Version | 0.1, 2026-12-24 |
+| Covers | First release: application, connector framework, Microsoft Entra and demonstration connectors, workflow engine, credential operations, AI assistant |
+| Method | STRIDE per component, cross-referenced to OWASP guidance |
+| Status | Design-stage. **No control below has been verified against code yet.** A control counts only when its test passes |
+
+## 1. Summary
+
+Keyphoenix reads credential metadata from an identity provider and, if an administrator turns it on, changes credentials there. It does not need the value of any credential it manages. Its most valuable assets are therefore its own access to Entra and its power to approve and run a change.
+
+Five threats matter most:
+
+1. **Stolen write access can become control of the tenant.** Microsoft warns that whoever can add credentials to an application [can impersonate it](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/delegate-app-roles), including any higher privilege it holds. Tenant-wide write access is close to tenant administrator access. ([E1](#credential-operations), [E3](#credential-operations))
+2. **An approval that isn't a human decision.** A script, a stolen session, a restored backup or a plan changed after approval could each run a change nobody agreed to. ([W1 to W5](#workflow-engine))
+3. **Hostile text from the directory.** By default [any member user can register an application](https://learn.microsoft.com/en-us/entra/fundamentals/users-default-permissions) and choose its name. That text reaches administrators, emails, exports and the AI. ([C4](#connector-framework), [I1](#ai-assistant))
+4. **False confidence.** An incomplete scan, a missed alert or an unproven "verified" can cause the outage the product exists to prevent. ([C5](#connector-framework), [E5](#credential-operations))
+5. **History rewritten by someone who controls the database.** A plain hash chain does not stop them. ([A9](#application))
+
+The design answers are read-only operation by default, a separate write identity, server-enforced approvals bound to one exact plan, an AI with no ability to act, and an audit log with a key and checkpoints kept outside the database.
+
+## 2. System and trust boundaries
+
+```mermaid
+flowchart LR
+  subgraph B1[Untrusted network]
+    U[Administrator browser]
+    S[API client]
+  end
+  subgraph B2[Keyphoenix host]
+    P[TLS endpoint]
+    W[Web and API server]
+    D[Discovery and alert jobs]
+    G[Guarded outbound client]
+    AI[AI assistant, off by default]
+    X[Execution worker, off by default]
+  end
+  subgraph B3[Data zone]
+    DB[(PostgreSQL)]
+    K[[Key files outside the database]]
+  end
+  subgraph B4[External services]
+    M[Entra and Microsoft Graph]
+    H[Webhook and email receivers]
+    L[AI provider or Ollama]
+    C[Checkpoint store]
+  end
+  U --> P
+  S --> P
+  P --> W
+  W --> DB
+  D --> DB
+  X --> DB
+  W --> K
+  D -->|read identity| G
+  X -->|write identity| G
+  AI -->|redacted text only| G
+  W --> AI
+  X --> K
+  G --> M
+  G --> H
+  G --> L
+  G --> C
+```
+
+| Boundary | What crosses it | Rule |
+|---|---|---|
+| Client to server | Sign-ins, sessions, API tokens, approvals | Nothing sent by a client is trusted, including tenant, role and plan contents |
+| Server to database | All stored data | The database is not trusted with plaintext secrets, or as the only witness to history |
+| Discovery to execution | Approved plan references | Separate interfaces, identities and keys. Discovery code cannot reach the write key |
+| Server to Graph | Tokens, directory data | Fixed hosts. Responses are untrusted input |
+| Server to webhooks and email | Alert content | Destination is untrusted. Content is minimal |
+| Server to AI provider | Redacted prompts, model output | Both directions are untrusted. Output is never a command |
+| Tenant to tenant | Nothing | No path exists |
+
+## 3. Assets and attackers
+
+| Asset | Worst outcome |
+|---|---|
+| Write identity's private key | Attacker impersonates applications across the tenant |
+| Read identity's private key | Attacker maps every application, owner and expiry |
+| Approval authority | Unapproved change, or an outage that looks authorized |
+| Credential inventory | A map of weak and expiring access. Sensitive without any secret values |
+| Audit log and its key | Malicious activity hidden, or an innocent person blamed |
+| Configuration encryption key | All stored connector and notification secrets readable |
+| Sessions and API tokens | Impersonation of a Keyphoenix user |
+| Alert delivery | Silent expiry and outage |
+
+| Attacker | Starting position |
+|---|---|
+| Outsider | Can reach the web interface, if it is exposed |
+| Ordinary directory user | Can register an application in Entra and choose its text. No Keyphoenix account |
+| Low-privilege Keyphoenix user | Valid sign-in, wants approval rights or another tenant's data |
+| Malicious or compromised administrator | Can request and possibly approve changes |
+| Database or backup reader or writer | Has PostgreSQL access but not the key files |
+| Content author | Controls a vendor page, log line or AI model file |
+| Supply-chain attacker | Controls a dependency, build step or connector contribution |
+
+## 4. Security assumptions
+
+If one of these is false, the model does not hold.
+
+| # | Assumption | If it fails |
+|---|---|---|
+| S1 | The host, container runtime and operating system are not compromised | Attacker gets every key the process can read. Not defended |
+| S2 | Key files are stored outside the database **and its backups**, readable only by the service account | Encryption at rest and the audit key lose their value |
+| S3 | Entra and Graph are honest about directory state, and TLS certificate validation is sound | Verification evidence is worthless |
+| S4 | Entra administrators outside Keyphoenix are trusted. They can change any credential directly | Keyphoenix can report such changes, not prevent them |
+| S5 | Deployers use HTTPS end to end or a trusted reverse proxy, and set trusted proxy addresses | Sessions exposed; rate limits bypassed with forged headers |
+| S6 | At least one checkpoint destination is controlled by someone other than the database administrator | A person holding both the database and the audit key can rewrite history |
+| S7 | Administrators read a plan before approving it | Approval becomes a formality |
+| S8 | Server clocks are synchronized | Expiry thresholds, session limits and approval windows are wrong |
+| S9 | Whoever administers the sign-in provider is trusted to decide who may sign in | They can become any Keyphoenix user. See A3 |
+
+## 5. Threats
+
+**STRIDE:** S spoofing, T tampering, R repudiation, I information disclosure, D denial of service, E elevation of privilege.
+**Priority** is a judgment of likelihood and impact before controls: Critical, High or Medium. Controls (K numbers) are listed in [section 6](#6-controls). OWASP references use the 2025 web Top 10 (A), the 2023 API Top 10 (API) and the 2026 LLM Top 10 (LLM).
+
+### Application
+
+| # | STRIDE | Threat | Priority | Controls | OWASP |
+|---|---|---|---|---|---|
+| A1 | S | Password guessing, credential stuffing or phishing of an administrator | High | K1, K5 | A07, API2 |
+| A2 | S | Whoever reaches a new installation first claims the administrator account | High | K2 | A02 |
+| A3 | S, E | Single sign-on loop: an Entra administrator grants themselves a Keyphoenix role, or Keyphoenix changes its own sign-in application | High | K3, K22 | A01 |
+| A4 | S | Session theft, fixation or reuse after sign-out or a role change | High | K4 | A07 |
+| A5 | T | Cross-site request makes a signed-in administrator approve or change settings | High | K6 | A01 |
+| A6 | E | User calls an administrator function or edits a role field directly | High | K7, K8 | A01, API3, API5 |
+| A7 | I | One tenant's data reaches another through a guessed id, shared cache, job, export or search | Critical | K9 | A01, API1 |
+| A8 | T, I | Injection into SQL, HTML or logs through input or directory text | High | K8, K10 | A05 |
+| A9 | T, R | A database writer edits, removes or reorders audit entries, or cuts off the newest ones | High | K11, K12 | A08, A09 |
+| A10 | R | A shared account or API token hides who acted | Medium | K7, K11 | A09 |
+| A11 | I | Secrets appear in logs, errors, traces, audit entries, exports or browser storage | High | K13, K14 | A09, A10 |
+| A12 | I, T | A stolen backup reveals configuration, or an encrypted value is copied to another tenant's row | High | K15 | A04 |
+| A13 | D | Expensive searches, exports or sign-in floods exhaust the server | Medium | K5, K8 | API4 |
+| A14 | T | A malicious dependency, base image or build step ships in a release | High | K16 | A03 |
+| A15 | T | A spreadsheet formula in an application name runs when an export is opened | Medium | K10 | A05 |
+| A16 | E | An error in a permission, tenant or approval check lets the request through | High | K7 | A10 |
+
+### Connector framework
+
+| # | STRIDE | Threat | Priority | Controls | OWASP |
+|---|---|---|---|---|---|
+| C1 | E | A connector performs an operation it did not declare, or a read-only connector is asked to write | Critical | K17, K18 | A01, A06 |
+| C2 | I, E | A user-supplied webhook or provider address reaches cloud metadata, localhost or the internal network, directly, by redirect or by DNS change (SSRF) | High | K19 | API7 |
+| C3 | I | A forged Graph paging link sends the access token to another host | High | K19 | API10 |
+| C4 | S, T | An application is named to look like a trusted one, so an administrator approves the wrong target | High | K10, K23 | A06 |
+| C5 | D, R | A partial scan, throttling or lost permission makes credentials vanish, closing their alerts | Critical | K20 | A10, API10 |
+| C6 | I | The connector stores the secret `hint` (the [first three characters](https://learn.microsoft.com/en-us/graph/api/resources/passwordcredential) of each secret) or a private key field | High | K13 | API3 |
+| C7 | D | Keyphoenix's own Entra certificate expires and discovery stops silently | High | K20, K21 | A02 |
+| C8 | T | A third-party connector contains malicious code | High | K16, K17 | A03 |
+| C9 | S, R | Demonstration data is mistaken for real evidence, or a demonstration change reaches a real system | Medium | K18 | A06 |
+| C10 | S, I | A webhook receiver cannot tell real alerts from forged ones, or an alert reveals too much | Medium | K24 | API8 |
+| C11 | E | Consent is granted for more permission than needed, and nobody notices | High | K21 | A02 |
+
+### Workflow engine
+
+| # | STRIDE | Threat | Priority | Controls | OWASP |
+|---|---|---|---|---|---|
+| W1 | E | A change runs without approval, through a direct API call, a crafted job or a skipped state | Critical | K25, K26 | API6, A06 |
+| W2 | T | The plan, target or Entra state changes between approval and execution | Critical | K25, K27 | A08 |
+| W3 | S | A script or stolen API token approves, so no human decided | Critical | K7, K25 | API2, API6 |
+| W4 | E | The requester approves their own harmful change | High | K28 | A01 |
+| W5 | T | Restoring an old database backup revives an already used or withdrawn approval | High | K27 | A08 |
+| W6 | T, D | A crash, retry or timeout repeats a change, or records it as failed when it succeeded | High | K27 | A10 |
+| W7 | D | A stuck workflow holds a critical renewal past expiry | High | K20, K29 | A10 |
+| W8 | R | The approver later disputes what they agreed to | Medium | K11, K23, K25 | A09 |
+
+### Credential operations
+
+| # | STRIDE | Threat | Priority | Controls | OWASP |
+|---|---|---|---|---|---|
+| E1 | E | The write identity is stolen and used to add a credential to a highly privileged application | Critical | K15, K18, K22, K30 | A01, A04 |
+| E2 | D | The old credential is retired while something still uses it | Critical | K28, K29 | A06 |
+| E3 | E | Keyphoenix is steered into changing its own application, its sign-in application or a protected one | Critical | K22 | A01 |
+| E4 | D | Activating a SAML certificate before the service provider trusts it breaks sign-in for everyone using that application | High | K28, K29 | A06 |
+| E5 | S, R | A credential added by an attacker is accepted as the expected replacement, or an unproven check is shown as passed | High | K29 | A08 |
+| E6 | I | An administrator pastes a real secret into a note, plan or confirmation field | High | K13, K14 | A04 |
+| E7 | D | Entra signs with a new SAML certificate as soon as it is created, because the old one has already expired | High | K29 | A06 |
+| E8 | T | Someone changes a credential directly in Entra during a workflow | Medium | K27, K29 | A08 |
+
+### AI assistant
+
+| # | STRIDE | Threat | Priority | Controls | OWASP |
+|---|---|---|---|---|---|
+| I1 | T, E | Instructions hidden in an application name, log or vendor page steer the assistant | High | K31, K32 | LLM01 |
+| I2 | I | Secrets, tokens or another tenant's data are sent to a model provider | Critical | K9, K13, K33 | LLM02, LLM08 |
+| I3 | E | AI output triggers, approves or schedules a change | Critical | K31 | LLM03 |
+| I4 | T | A generated plan is well formed but dangerous, such as retiring before verifying | High | K26, K32 | LLM10 |
+| I5 | I | An image or link in an answer leaks data when it is displayed | High | K10, K32 | LLM10 |
+| I6 | S, T | A confident wrong answer, or a citation that does not support its claim, misleads an approver | High | K23, K34 | LLM07 |
+| I7 | T, I | Poisoned documentation enters the retrieval index, or one tenant's content is retrieved for another | High | K9, K34 | LLM05, LLM09 |
+| I8 | T | A malicious or altered model or AI library is installed | Medium | K16, K33 | LLM04 |
+| I9 | D | Long or repeated prompts run up cost or block the server | Medium | K5, K33 | LLM06 |
+| I10 | I, S | An exposed Ollama server lets others read prompts or replace the model | Medium | K19, K33 | LLM04, A02 |
+
+The assistant is not an agent: it has no tools, memory or connections to other agents. If that changes, assess it against the [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/2025-12-09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/) before release. *Agent Goal Hijack* (ASI01) and *Human-Agent Trust Exploitation* (ASI09) already apply in part, through I1 and I6.
+
+## 6. Controls
+
+Stages follow the release plan: **1** foundation, **2** inventory and monitoring, **3** renewal, **4** AI and release. A stage is not finished until the listed tests pass.
+
+### Identity and access
+
+| # | Control | Stage | Test that proves it |
+|---|---|---|---|
+| K1 | Single sign-on through OpenID Connect with multi-factor sign-in at the provider. Any local account uses a memory-hard password hash and a second factor | 1 | Forged, expired, wrong-audience and replayed sign-in responses are refused |
+| K2 | First administrator needs a one-time setup token supplied by the operator and never logged | 1 | Setup fails without the token and after first use |
+| K3 | Keyphoenix roles are assigned inside Keyphoenix by default. Trusting provider groups is an explicit setting, and role changes raise an alert | 1 | An unexpected group claim grants nothing |
+| K4 | Random server-side sessions, stored hashed, in `Secure`, `HttpOnly`, `SameSite` cookies; rotated at sign-in; idle and absolute limits; revoked on role change | 1 | An old session fails after sign-in, sign-out and role change. Browser storage holds no token |
+| K5 | Rate limits per account, token, tenant and address, stricter for sign-in, export and AI. Forwarded addresses are trusted only from configured proxies | 1 | Limits hold with forged `X-Forwarded-For` |
+| K6 | Cross-origin check on every state-changing cookie request. `GET` never changes state | 1 | Cross-site requests are refused on every such route |
+| K7 | Deny by default. Every route declares a permission. Request, approve and administer are separate. **API tokens can never approve, enable writes or manage users.** They are scoped, expiring, stored hashed and tied to a person | 1 | A generated test calls every route as every role. A route without a permission fails the build |
+| K8 | Requests are decoded into strict types with size limits, unknown fields refused and page sizes capped | 1 | Fuzz tests; role and tenant fields in a request body are refused |
+| K9 | Tenant comes from the session, never the request. PostgreSQL row-level security is forced, with a runtime role that neither owns the tables nor can bypass it. Jobs, caches, exports and search indexes carry the tenant | 1 | Two-tenant test on every route and job. Queries with no tenant set return nothing |
+
+### Data and audit
+
+| # | Control | Stage | Test that proves it |
+|---|---|---|---|
+| K10 | Parameterized queries, output escaping, strict content security policy, structured logs, formula-safe CSV. Invisible and direction-changing characters in names are made visible | 1, 2 | Hostile names stay inert in pages, email, logs and CSV |
+| K11 | Append-only audit entries: the runtime role may insert and read, not update or delete. Each entry's HMAC covers the tenant, sequence number and previous entry, with a key held outside the database. A sensitive action and its entry commit together | 1 | Editing, deleting, reordering or moving any entry is detected. If the audit write fails, the action does not happen |
+| K12 | Signed checkpoints are sent on a schedule to a separate destination, and the verifier compares against them | 1, 4 | Cutting off the newest entries is detected. A missed checkpoint raises an alert |
+| K13 | Connectors decode only named, wanted fields, so `hint`, `secretText` and private keys are never held. Raw responses are never logged | 1 | Marker secrets planted in simulated responses appear nowhere in the database, logs, exports or prompts |
+| K14 | Redaction before logs, audit, errors and AI. Free-text fields warn on and refuse likely secrets | 1, 3 | Marker tests across every output, including failure paths |
+| K15 | Stored secrets use authenticated encryption, bound to tenant, record and field, with a key id for rotation. Keys come from files outside the database | 1 | A value moved to another row fails to decrypt. Key rotation works. Startup fails without a key |
+| K16 | Dependency, container and secret scanning on every change; pinned versions; a software bill of materials; signed releases; connectors reviewed and compiled in | 1, 4 | A known-vulnerable test dependency fails the build |
+
+### Connectors and network
+
+| # | Control | Stage | Test that proves it |
+|---|---|---|---|
+| K17 | Connectors declare capabilities: discovery, metadata, dependencies, creation, rotation, revocation, health verification. The core checks the declaration before every call. No runtime plugins | 1 | Every undeclared capability is refused before connector code runs |
+| K18 | Read and write are separate interfaces with separate Entra applications and keys. Writes are off unless server configuration **and** an administrator in the app both enable them. Demonstration records are labelled everywhere and cannot share a tenant with a real connector | 1, 3 | With defaults, no code path issues a Graph write and the write key is never loaded |
+| K19 | One outbound client. HTTPS only, with certificate checks. Blocks private, loopback, link-local and metadata addresses **at connection time**, on every redirect and address family. Entra and Graph hosts come from a fixed list, and paging links must match it. Internal exceptions name an exact host and port in server configuration | 1, 2 | Tests for DNS rebinding, redirects, IPv6 and encoded addresses, and a hostile paging link. Direct use of any other HTTP client fails the build |
+| K20 | Each scan records whether it was complete. Only a complete scan can mark a credential removed. Stale data, failed scans, failed alerts and a stopped scheduler raise their own alerts | 1, 2 | A scan stopped on page two removes nothing and closes no alert |
+| K21 | Connection test lists the permissions actually granted, warns about extra ones, and refuses a read identity that can write. Keyphoenix monitors its own certificates | 1, 2 | An over-privileged read identity is refused |
+| K24 | Webhooks carry a signature and timestamp, and minimal content. Alert messages link to the app and can never approve anything | 2 | Altered and replayed messages fail the documented check |
+
+### Workflow and credential operations
+
+| # | Control | Stage | Test that proves it |
+|---|---|---|---|
+| K22 | Fixed refusal to change Keyphoenix's own applications, its sign-in application, or any on a protected list. Applications holding highly privileged permissions are protected by default | 3 | Every write operation is refused for each protected target |
+| K23 | Approval screen is built by the server from the stored plan. It shows immutable ids, exact changes, what cannot be undone and which facts are unverified, with AI text visibly separate | 3 | Two applications with the same name are distinguishable |
+| K25 | Approval is an unmodifiable record tied to a hash of the exact plan and step, one tenant and one person. It expires, works once and needs a fresh sign-in. The **execution worker** checks it again immediately before the change | 3 | Changed, expired, reused, cross-tenant and token-made approvals are all refused |
+| K26 | Fixed state machine. AI and human plans pass the same schema and policy rules, and no rule can be switched off by a plan | 3 | Every undefined state change is refused. Retiring before verifying is refused |
+| K27 | Entra state is read before each change and compared with the approved state. The intent is recorded first. An unclear result means read and compare, never blind retry. After a database restore, open approvals are void | 3 | Stopping the server at each step never repeats a change. A restored backup cannot run anything |
+| K28 | Retiring a credential always needs its own second approval. Two-person approval is a setting, recommended wherever two administrators exist. Self-approval is marked in the audit log | 3 | Self-approval is refused when the setting is on |
+| K29 | The replacement is matched by the id returned or selected, not by being newest. Results are proven, confirmed by a named person, or unknown, and unknown blocks retirement. Stuck work escalates ahead of expiry. Plans state when immediate SAML activation or an interruption is possible | 3 | An unexpected extra credential is flagged, never adopted. Unknown never becomes passed |
+| K30 | Narrowest available write access (see [section 7](#7-write-access-to-entra)). Execution runs in its own container when writes are enabled, so the web server never holds the write key. Entra audit events for the write identity are compared with Keyphoenix's record | 3 | The web process cannot read the write key. An Entra change with no matching workflow raises an alert |
+
+### AI assistant
+
+| # | Control | Stage | Test that proves it |
+|---|---|---|---|
+| K31 | The assistant has no tools, credentials, connector access or ability to approve. It returns text and draft plans only | 4 | The AI module has no code path to connectors, approvals or the state machine |
+| K32 | Outside text is marked as data. Output is treated as hostile: strict plan schema, no raw HTML, no remote images, links limited to known documentation | 4 | An injection test set, including names planted in Entra, changes no state and sends no request |
+| K33 | Off by default. An administrator chooses the provider and sees what data leaves. Prompts are built from an allowed list of fields. Size, time and cost limits apply. Ollama guidance covers network exposure and pinned models | 4 | Marker secrets never reach a recording provider |
+| K34 | Retrieval uses a reviewed list of sources with recorded versions, kept apart from tenant data. A claim is shown as verified only if the server confirms the cited passage exists and a deterministic fact supports it. All others are shown as assumed or unknown | 4 | Invented and mismatched citations are never shown as verified |
+
+## 7. Write access to Entra
+
+Microsoft Graph has no permission that means "renew credentials only", so this is the largest risk Keyphoenix adds to a tenant.
+
+| Option | Reach if stolen | Recommendation |
+|---|---|---|
+| No write access, guided steps | None | **Default.** Every workflow must be usable this way |
+| Entra custom role with [`servicePrincipals/credentials/update`](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/custom-enterprise-app-permissions), assigned for chosen applications only | Credentials of those applications | **Preferred for writes, if it works in a test tenant.** Needs Entra ID P1. It has not been proven that this role covers every SAML step for an unattended application |
+| `Application.ReadWrite.OwnedBy` | Full management of every application the write identity owns, not only credentials | Acceptable fallback. Add ownership one application at a time |
+| `Application.ReadWrite.All` | Every application in the tenant, and through them any privilege they hold | Do not recommend. If chosen, require an explicit acknowledgement in setup |
+
+Even the narrow options allow impersonation of the applications they cover. Highly privileged applications should stay in guided mode (K22).
+
+K22 stops Keyphoenix from misusing the access. It does **not** stop a thief who takes the key and calls Graph directly. Only a narrower grant, key protection (K15, K30) and Entra-side monitoring limit that.
+
+## 8. Residual risks
+
+These remain after every control works. They should appear in the installation guide.
+
+| # | Residual risk | Level | Why it remains, and what reduces it |
+|---|---|---|---|
+| R1 | Theft of the write identity allows impersonation of every application it covers | High | Entra has no renewal-only permission. Stay in guided mode, or limit the scope and monitor Entra |
+| R2 | Full control of the host defeats every control | High | Keys must be readable to be used. A hardware or cloud key service would limit copying, and is not in the first release |
+| R3 | In a one-administrator organization, one person or one stolen account can request and approve | High | Requiring two people would lock small teams out. Fresh sign-in, second approval and audit marking only reduce it |
+| R4 | Someone holding both the database and the audit key can forge entries made after the last external checkpoint | Medium | Tamper-evident is not tamper-proof. Checkpoint more often, to a store they do not control |
+| R5 | A credential may be retired while still in use somewhere | High | Entra cannot show every place a secret is stored, and per-credential usage data is a preview API. Relies on a person's confirmation |
+| R6 | An application may fail even though every available check passed | Medium | Entra shows that it issued a sign-in, not that the application accepted it. Needs a person's test sign-in |
+| R7 | Prompt injection can still produce misleading text | Medium | No known defense is complete. The assistant cannot act, but it can influence a person who does |
+| R8 | An external AI provider sees the metadata sent to it | Medium | Application and owner names can be sensitive. Use a local model, or leave AI off |
+| R9 | An administrator can type a secret that detection does not recognize | Medium | Pattern matching misses some formats |
+| R10 | The inventory itself is useful to an attacker who gets read access | Medium | Its purpose requires it. Limit roles and exposure to the internet |
+| R11 | Changes made directly in Entra are found late, or not at all if logs are unavailable | Medium | Depends on scan frequency, permissions and log retention |
+| R12 | An allowed internal address, such as Ollama, is a path into the internal network | Low | Limited to an exact host and port |
+| R13 | A flaw in a dependency may be exploited before it is publicly known | Medium | Scanning finds only known flaws |
+
+## 9. Requirement coverage
+
+| Requirement | Controls |
+|---|---|
+| Secure authentication | K1, K2, K3 |
+| Role-based access control | K3, K7 |
+| Least-privilege connector permissions | K18, K21, K30 |
+| Encryption in transit | K19, S5 |
+| Encryption of sensitive stored configuration | K15 |
+| Secure secret management | K13, K14, K15, K30 |
+| Tenant isolation | K9 |
+| Input validation | K8, K10 |
+| API rate limiting | K5 |
+| CSRF protection | K6 |
+| Secure session management | K4 |
+| Dependency vulnerability scanning | K16 |
+| Sensitive data redaction | K13, K14 |
+| Server-side request forgery protection | K19 |
+| Prompt injection defenses | K31, K32, K34 |
+| Approval enforcement | K7, K25, K26, K28 |
+| Tamper-evident audit logging | K11, K12 |
+| Discovery separated from execution; read-only by default | K18 |
+| Explicit configuration and approval for privileged execution | K18, K25 |
+| No secrets in code, logs, database plaintext or frontend state | K4, K13, K14, K15, K16 |
+| Connector capability boundaries | K17 |
+
+## 10. Keeping this current
+
+Review this document at the end of each stage, and before merging any change that adds a connector or capability, a Graph permission, an outbound destination, an AI tool or data source, a role, or a way to approve. Record which tests now prove each control. An outside security review is planned before the first release.
+
+Open items that could change the model:
+
+- Prove the scoped custom role in section 7 in a test tenant.
+- Reconcile this model with the stage 1 code once it is merged.
+- Choose the default checkpoint destination.
+- Confirm how a legal request to erase personal data is met when names appear in the audit chain. Storing directory ids instead of names in entries would help.
+
+## References
+
+- [OWASP Top 10:2025](https://owasp.org/Top10/2025/0x00_2025-Introduction/)
+- [OWASP API Security Top 10 2023](https://github.com/OWASP/API-Security/blob/master/editions/2023/en/0x11-t10.md)
+- [OWASP Top 10 for LLM Applications 2026](https://genai.owasp.org/resource/owasp-genai-llm-top-10-2026/)
+- [OWASP ASVS 5.0.0](https://github.com/OWASP/ASVS/tree/v5.0.0): suggested checklist for the outside review, especially V6 to V10 and V16
+- OWASP cheat sheets: [Threat Modeling](https://cheatsheetseries.owasp.org/cheatsheets/Threat_Modeling_Cheat_Sheet.html), [Transaction Authorization](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html), [SSRF Prevention](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html), [CSRF Prevention](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html), [Multi-Tenant Security](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html), [LLM Prompt Injection Prevention](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html)
+- Microsoft: [Graph permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference), [application registration security](https://learn.microsoft.com/en-us/entra/identity-platform/security-best-practices-for-app-registration), [security operations for applications](https://learn.microsoft.com/en-us/entra/architecture/security-operations-applications)
+- PostgreSQL: [row security policies](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
