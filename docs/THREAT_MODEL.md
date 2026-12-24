@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Version | 0.2, 2026-12-24 |
+| Version | 0.3, 2026-12-24 |
 | Covers | First release: application, connector framework, Microsoft Entra and demonstration connectors, workflow engine, credential operations, AI assistant |
 | Method | STRIDE per component, cross-referenced to OWASP guidance |
-| Status | Design-stage. **No control below has been verified against code yet.** Section 6 records what the stage 1 build reports it is doing. A control counts only when its test passes |
+| Status | Design-stage. Stage 1 controls were checked against [draft PR 2](https://github.com/tkingovr/keyphoenix/pull/2) at commit `44a4d21`; see [Stage 1 check](#stage-1-check). Later stages are design only. A control counts only when its test passes |
 
 ## 1. Summary
 
@@ -214,7 +214,7 @@ Stages follow the release plan: **1** foundation, **2** inventory and monitoring
 | K4 | Random server-side sessions, stored hashed, in `Secure`, `HttpOnly`, `SameSite` cookies; rotated at sign-in; idle and absolute limits; revoked on role change | 1 | An old session fails after sign-in, sign-out and role change. Browser storage holds no token |
 | K5 | Rate limits per account, token, tenant and address, stricter for sign-in, export and AI. Forwarded addresses are trusted only from configured proxies | 1 | Limits hold with forged `X-Forwarded-For` |
 | K6 | Cross-origin check on every state-changing cookie request. `GET` never changes state | 1 | Cross-site requests are refused on every such route |
-| K7 | Deny by default. Every route declares a permission. Request, approve and administer are separate. **API tokens can never approve, enable writes or manage users.** They are scoped, expiring, stored hashed and tied to a person | 1 | A generated test calls every route as every role. A route without a permission fails the build |
+| K7 | Deny by default. Every route declares a permission. Request, approve and administer are separate. **API tokens can never approve, enable writes, or manage users or connections.** They expire, are stored hashed, belong to a person and are deleted when that person's role changes | 1 | A generated test calls every route as every role. A route without a permission fails the build |
 | K8 | Requests are decoded into strict types with size limits, unknown fields refused and page sizes capped | 1 | Fuzz tests; role and tenant fields in a request body are refused |
 | K9 | Tenant comes from the session, never the request. PostgreSQL row-level security is forced, with a runtime role that neither owns the tables nor can bypass it. Jobs, caches, exports and search indexes carry the tenant | 1 | Two-tenant test on every route and job. Queries with no tenant set return nothing |
 
@@ -263,15 +263,34 @@ Stages follow the release plan: **1** foundation, **2** inventory and monitoring
 | K33 | Off by default. An administrator chooses the provider and sees what data leaves. Prompts are built from an allowed list of fields. Size, time and cost limits apply. Ollama guidance covers network exposure and pinned models | 4 | Marker secrets never reach a recording provider |
 | K34 | Retrieval uses a reviewed list of sources with recorded versions, kept apart from tenant data. A claim is shown as verified only if the server confirms the cited passage exists and a deterministic fact supports it. All others are shown as assumed or unknown | 4 | Invented and mismatched citations are never shown as verified |
 
-### Stage 1 design, as reported by the build
+### Stage 1 check
 
-Not yet checked against code.
+Code review and Go test run against commit `44a4d21` of PR 2, on simulated Entra data. No call has been proven in a real tenant.
 
-- **Isolation:** the first release creates one organization. Isolation is tested with two.
-- **Keys:** one master key derives separate keys for encryption, audit and a startup check. Whoever holds it can both decrypt configuration and forge audit entries.
-- **Entra:** Keyphoenix generates its own key pair for each connection, and an administrator uploads only the public certificate. The private key is encrypted and is erased when replaced. There is no write credential, interface or call. Stage 1 proves each read call; discovery itself is in stage 2.
-- **Network:** only Microsoft's sign-in and Graph hosts are reachable, and redirects are refused. Outbound proxies are not supported, because a proxy would hide the final address from the check.
-- **Capabilities:** one that is planned but not built is reported as "unavailable", with a reason.
+| Control | Result | Evidence or gap |
+|---|---|---|
+| K1 | Partly | argon2id passwords and equal-time answers. No second factor or single sign-on (R15). Sign-in guesses are limited by address, not by account |
+| K2 | Met | `TestSetup` |
+| K4 | Met | `TestSessionsEnd`. The web pages keep no token in browser storage |
+| K5 | Partly | `TestSignInIsLimited`, `TestClientIP`. Same per-account gap as K1 |
+| K6 | Met | `TestCrossSiteAndMalformedRequests` |
+| K7 | **Gap** | `TestAccessRules` tries every route as every role. But an API token can manage connections, and a token gains rights when its owner is promoted |
+| K8 | Met | Unknown fields, oversized bodies and wrong types are refused |
+| K9 | **Gap** | `TestTenantsAreIsolated` and `TestEveryTableIsIsolated` pass. But the Compose database login is a superuser, so code able to run any SQL could leave the restricted role |
+| K10 | Partly | Strict content security policy; names refuse invisible characters. Names from Entra and CSV exports arrive in stage 2 |
+| K11 | Met | `TestVerifyDetectsTampering`, `TestDatabaseRefusesEdits`, `TestConcurrentWritesKeepOneChain` |
+| K12 | Partly | Checkpoints go to a file and the log on the same host. The operator must copy them elsewhere (S6) |
+| K13 | Partly | Graph answers are decoded into named fields only. Marker tests across storage and exports need discovery, in stage 2 |
+| K14 | **Gap** | Redaction covers audit details only, and misses lists and objects under a sensitive name, and Entra-style secrets in free text |
+| K15 | Met, except rotation | `TestSealOpen`, `TestOpenTwiceAndWrongKey`. Rotation is missing (R14) |
+| K16 | Partly | Go and npm vulnerability checks run on every change and daily. No image or secret scanning, no bill of materials, base images not pinned by digest |
+| K17 | Met | `TestRegistryRefusesWriteCapabilities`, `TestDiscoverHoldsConnectorToDeclaration` |
+| K18 | Met | No write interface, credential or call exists. `TestDemonstrationNeverMixesWithRealData` |
+| K19 | Met for stage 1 | Only Microsoft's two hosts, checked at connection time, no redirects. `TestTokenStaysWithGraph`, `TestClientRefuses`. Nothing in CI yet stops new code from using another client |
+| K20 | Partly | The connector contract and database can record a partial scan. Behavior arrives in stage 2 |
+| K21 | Partly | Extra permissions are named, but a read identity that can write still counts as working. Own-certificate expiry alerts are not built |
+
+K3 applies once single sign-on exists. The gaps in K7 and K9 should close before stage 1 merges, and those in K14 and K21 before stage 2 stores real data. All were sent to the build.
 
 ## 7. Write access to Entra
 
@@ -290,7 +309,7 @@ K22 stops Keyphoenix from misusing the access. It does **not** stop a thief who 
 
 ## 8. Residual risks
 
-R1 to R13 remain after every control works. R14 to R16 come from the stage 1 design, and R14 and R15 should close before stage 3. They should appear in the installation guide.
+R1 to R13 remain after every control works. R14 to R17 come from the stage 1 design, and R14, R15 and R17 should close before stage 3. They should appear in the installation guide.
 
 | # | Residual risk | Level | Why it remains, and what reduces it |
 |---|---|---|---|
@@ -310,6 +329,7 @@ R1 to R13 remain after every control works. R14 to R16 come from the stage 1 des
 | R14 | The master key cannot be rotated yet, so a suspected leak means re-entering every stored secret and starting a new audit chain | High | Planned before stage 3. Until then, supply the key as a file, back it up separately and limit who can read it |
 | R15 | Stage 1 sign-in is protected by a password alone, so a phished or reused password gives full access to that account | High until K1 is complete | Rate limits and password hashing do not stop phishing. Stage 1 cannot change Entra, which limits the harm. Keep it off the public internet |
 | R16 | Networks that force outbound traffic through a proxy cannot run Keyphoenix | Low | A deliberate trade for address checking. Affects availability, not confidentiality |
+| R17 | Migrations and the running server share one database login, so code able to run any SQL could regain the owner's rights | Medium | The server uses only fixed, parameterized queries. Separate logins remove the risk |
 
 ## 9. Requirement coverage
 
@@ -344,7 +364,7 @@ Review this document at the end of each stage, and before merging any change tha
 Open items that could change the model:
 
 - Prove the scoped custom role in section 7 in a test tenant.
-- Reconcile this model with the stage 1 code once it is merged.
+- Check the stage 1 gaps again once they are fixed.
 - Choose the default checkpoint destination.
 - Confirm how a legal request to erase personal data is met when names appear in the audit chain. Storing directory ids instead of names in entries would help.
 
