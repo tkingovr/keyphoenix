@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Version | 0.1, 2026-12-24 |
+| Version | 0.2, 2026-12-24 |
 | Covers | First release: application, connector framework, Microsoft Entra and demonstration connectors, workflow engine, credential operations, AI assistant |
 | Method | STRIDE per component, cross-referenced to OWASP guidance |
-| Status | Design-stage. **No control below has been verified against code yet.** A control counts only when its test passes |
+| Status | Design-stage. **No control below has been verified against code yet.** Section 6 records what the stage 1 build reports it is doing. A control counts only when its test passes |
 
 ## 1. Summary
 
@@ -208,7 +208,7 @@ Stages follow the release plan: **1** foundation, **2** inventory and monitoring
 
 | # | Control | Stage | Test that proves it |
 |---|---|---|---|
-| K1 | Single sign-on through OpenID Connect with multi-factor sign-in at the provider. Any local account uses a memory-hard password hash and a second factor | 1 | Forged, expired, wrong-audience and replayed sign-in responses are refused |
+| K1 | Single sign-on through OpenID Connect with multi-factor sign-in at the provider. Any local account uses a memory-hard password hash and a second factor. **Stage 1 has local accounts with argon2id only; a second factor or single sign-on is required before stage 3 enables any write** | 1, 3 | Forged, expired, wrong-audience and replayed sign-in responses are refused. Writes cannot be enabled while an approver has only a password |
 | K2 | First administrator needs a one-time setup token supplied by the operator and never logged | 1 | Setup fails without the token and after first use |
 | K3 | Keyphoenix roles are assigned inside Keyphoenix by default. Trusting provider groups is an explicit setting, and role changes raise an alert | 1 | An unexpected group claim grants nothing |
 | K4 | Random server-side sessions, stored hashed, in `Secure`, `HttpOnly`, `SameSite` cookies; rotated at sign-in; idle and absolute limits; revoked on role change | 1 | An old session fails after sign-in, sign-out and role change. Browser storage holds no token |
@@ -227,7 +227,7 @@ Stages follow the release plan: **1** foundation, **2** inventory and monitoring
 | K12 | Signed checkpoints are sent on a schedule to a separate destination, and the verifier compares against them | 1, 4 | Cutting off the newest entries is detected. A missed checkpoint raises an alert |
 | K13 | Connectors decode only named, wanted fields, so `hint`, `secretText` and private keys are never held. Raw responses are never logged | 1 | Marker secrets planted in simulated responses appear nowhere in the database, logs, exports or prompts |
 | K14 | Redaction before logs, audit, errors and AI. Free-text fields warn on and refuse likely secrets | 1, 3 | Marker tests across every output, including failure paths |
-| K15 | Stored secrets use authenticated encryption, bound to tenant, record and field, with a key id for rotation. Keys come from files outside the database | 1 | A value moved to another row fails to decrypt. Key rotation works. Startup fails without a key |
+| K15 | Stored secrets use authenticated encryption, bound to tenant, record and field, with a key id so rotation can be added. Keys come from outside the database, preferably a file, since environment variables are easier to expose. **Rotation is not in stage 1** (R14) | 1, 3 | A value moved to another row fails to decrypt. Startup fails with a missing or wrong key. Rotation works, once built |
 | K16 | Dependency, container and secret scanning on every change; pinned versions; a software bill of materials; signed releases; connectors reviewed and compiled in | 1, 4 | A known-vulnerable test dependency fails the build |
 
 ### Connectors and network
@@ -263,6 +263,16 @@ Stages follow the release plan: **1** foundation, **2** inventory and monitoring
 | K33 | Off by default. An administrator chooses the provider and sees what data leaves. Prompts are built from an allowed list of fields. Size, time and cost limits apply. Ollama guidance covers network exposure and pinned models | 4 | Marker secrets never reach a recording provider |
 | K34 | Retrieval uses a reviewed list of sources with recorded versions, kept apart from tenant data. A claim is shown as verified only if the server confirms the cited passage exists and a deterministic fact supports it. All others are shown as assumed or unknown | 4 | Invented and mismatched citations are never shown as verified |
 
+### Stage 1 design, as reported by the build
+
+Not yet checked against code.
+
+- **Isolation:** the first release creates one organization. Isolation is tested with two.
+- **Keys:** one master key derives separate keys for encryption, audit and a startup check. Whoever holds it can both decrypt configuration and forge audit entries.
+- **Entra:** Keyphoenix generates its own key pair for each connection, and an administrator uploads only the public certificate. The private key is encrypted and is erased when replaced. There is no write credential, interface or call. Stage 1 proves each read call; discovery itself is in stage 2.
+- **Network:** only Microsoft's sign-in and Graph hosts are reachable, and redirects are refused. Outbound proxies are not supported, because a proxy would hide the final address from the check.
+- **Capabilities:** one that is planned but not built is reported as "unavailable", with a reason.
+
 ## 7. Write access to Entra
 
 Microsoft Graph has no permission that means "renew credentials only", so this is the largest risk Keyphoenix adds to a tenant.
@@ -280,7 +290,7 @@ K22 stops Keyphoenix from misusing the access. It does **not** stop a thief who 
 
 ## 8. Residual risks
 
-These remain after every control works. They should appear in the installation guide.
+R1 to R13 remain after every control works. R14 to R16 come from the stage 1 design, and R14 and R15 should close before stage 3. They should appear in the installation guide.
 
 | # | Residual risk | Level | Why it remains, and what reduces it |
 |---|---|---|---|
@@ -297,6 +307,9 @@ These remain after every control works. They should appear in the installation g
 | R11 | Changes made directly in Entra are found late, or not at all if logs are unavailable | Medium | Depends on scan frequency, permissions and log retention |
 | R12 | An allowed internal address, such as Ollama, is a path into the internal network | Low | Limited to an exact host and port |
 | R13 | A flaw in a dependency may be exploited before it is publicly known | Medium | Scanning finds only known flaws |
+| R14 | The master key cannot be rotated yet, so a suspected leak means re-entering every stored secret and starting a new audit chain | High | Planned before stage 3. Until then, supply the key as a file, back it up separately and limit who can read it |
+| R15 | Stage 1 sign-in is protected by a password alone, so a phished or reused password gives full access to that account | High until K1 is complete | Rate limits and password hashing do not stop phishing. Stage 1 cannot change Entra, which limits the harm. Keep it off the public internet |
+| R16 | Networks that force outbound traffic through a proxy cannot run Keyphoenix | Low | A deliberate trade for address checking. Affects availability, not confidentiality |
 
 ## 9. Requirement coverage
 
