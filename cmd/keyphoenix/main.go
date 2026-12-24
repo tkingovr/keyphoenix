@@ -86,6 +86,9 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer db.Close()
+	if db.Superuser {
+		slog.Warn("the database login is a superuser; use an ordinary one, as docs/install.md describes")
+	}
 	registry, err := connector.NewRegistry(entra.New(), demo.Connector{})
 	if err != nil {
 		return err

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -34,7 +35,7 @@ func (*Connector) Describe() connector.Descriptor {
 		Description:     "App registrations and enterprise applications in one Entra tenant, read through Microsoft Graph.",
 		UsesCertificate: true,
 		Fields: []connector.Field{
-			{Key: "tenant_id", Label: "Directory (tenant) ID", Format: "guid", Required: true,
+			{Key: "tenant_id", Label: "Directory (tenant) ID", Format: "guid", Required: true, Fixed: true,
 				Help: "On the app registration's Overview page in the Entra admin center."},
 			{Key: "client_id", Label: "Application (client) ID", Format: "guid", Required: true,
 				Help: "On the same page. Use an app registration made only for Keyphoenix."},
@@ -63,6 +64,10 @@ const (
 
 // Permissions this connector can make use of. Any other is more than it needs.
 var usefulPermissions = []string{"Application.Read.All", "Directory.Read.All", "User.Read.All", "AuditLog.Read.All", "Policy.Read.All"}
+
+// readOnly matches names such as Application.Read.All and User.ReadBasic.All, but
+// not Application.ReadWrite.All or Mail.Send.
+var readOnly = regexp.MustCompile(`^[A-Za-z-]+\.Read(Basic)?(\.[A-Za-z]+)*$`)
 
 // anyItem decodes nothing: a check needs to know that a call works, not what it
 // returns. Secret hints and people's names are never stored.
@@ -184,7 +189,7 @@ func ownAccess(ctx context.Context, g *graph, self string) (connector.CheckOutco
 	if err := g.get(ctx, v1+"/servicePrincipals(appId='"+graphApp+"')?$select=id,appRoles", &msGraph); err != nil {
 		return "", "", err
 	}
-	var excess []string
+	var excess, writes []string
 	other := 0
 	for _, a := range granted.Value {
 		name := ""
@@ -195,17 +200,23 @@ func ownAccess(ctx context.Context, g *graph, self string) (connector.CheckOutco
 		}
 		if name == "" {
 			other++
+		} else if !readOnly.MatchString(name) {
+			writes = append(writes, name)
 		} else if !slices.Contains(usefulPermissions, name) {
 			excess = append(excess, name)
 		}
 	}
-	if len(excess) == 0 && other == 0 {
+	if other > 0 {
+		writes = append(writes, fmt.Sprintf("%d permission(s) that Keyphoenix cannot recognize", other))
+	}
+	if len(writes) > 0 {
+		slices.Sort(writes)
+		return connector.Failed, "Keyphoenix must not be able to change anything. Remove in Entra: " + strings.Join(append(writes, excess...), ", ") + ".", nil
+	}
+	if len(excess) == 0 {
 		return connector.Passed, "Keyphoenix has only read permissions that it can use.", nil
 	}
 	slices.Sort(excess)
-	if other > 0 {
-		excess = append(excess, fmt.Sprintf("%d permission(s) outside Microsoft Graph", other))
-	}
 	return connector.Attention, "Keyphoenix has more access than it needs. Remove in Entra: " + strings.Join(excess, ", ") + ".", nil
 }
 

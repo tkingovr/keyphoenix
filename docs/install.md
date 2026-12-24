@@ -50,9 +50,13 @@ Back up, then `git pull && docker compose up --build --detach --wait`. The serve
 
 ## Database rights
 
-The server signs in with the address you give it, applies updates, then switches to the role `keyphoenix_app`, which cannot change the structure, cross tenants or edit the audit log. The database user needs the right to create that role. If yours may not, create it first and grant it to the user:
+The server signs in with the address you give it, applies updates, then switches to the role `keyphoenix_app`, which cannot change the structure, cross tenants or edit the audit log. The login owns the tables, so someone who could run any SQL through the server could switch back to it. Separate logins for updates and for serving are planned before Keyphoenix can change anything at a provider.
+
+**Do not use a superuser as the login.** The Compose file already creates an ordinary one. On your own PostgreSQL server, run this as its administrator:
 
 ```sql
 CREATE ROLE keyphoenix_app NOLOGIN;
-GRANT keyphoenix_app TO your_user;
+CREATE ROLE keyphoenix LOGIN PASSWORD '…';
+GRANT keyphoenix_app TO keyphoenix;
+CREATE DATABASE keyphoenix OWNER keyphoenix;
 ```

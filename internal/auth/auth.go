@@ -44,7 +44,7 @@ var Roles = map[string][]Permission{
 
 // personOnly lists what an API token may never do, whatever its owner's role:
 // these decisions need a signed-in person.
-var personOnly = []Permission{ManageUsers, ApproveChanges}
+var personOnly = []Permission{ManageUsers, ManageConnections, ApproveChanges}
 
 // Session lifetimes.
 const (
@@ -437,10 +437,9 @@ func (s *Service) UpdateUser(ctx context.Context, p *Principal, id string, c Use
 		if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, id); err != nil {
 			return err
 		}
-		if u.Disabled {
-			if _, err := tx.Exec(ctx, `DELETE FROM api_tokens WHERE user_id = $1`, id); err != nil {
-				return err
-			}
+		// Tokens act with the owner's role, so an old one must not gain a new role.
+		if _, err := tx.Exec(ctx, `DELETE FROM api_tokens WHERE user_id = $1`, id); err != nil {
+			return err
 		}
 		return s.log.Append(ctx, tx, audit.Event{Category: "user", Action: "user.changed", Outcome: audit.Success,
 			Actor: p.Actor(), TargetType: "user", TargetID: id, Details: map[string]any{"username": u.Username,

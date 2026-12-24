@@ -32,7 +32,7 @@ To serve other people, back up or upgrade, read [docs/install.md](docs/install.m
 
 - **Read-only.** This release has no code that can change anything in Entra, and refuses connectors that claim to.
 - **No secret values.** Keyphoenix never asks for the secrets it tracks and has nowhere to store them.
-- **People decide.** API tokens can never approve changes or manage people.
+- **People decide.** API tokens can never approve changes, or manage connections and people.
 - **Unknown stays unknown.** What a provider does not say is shown as unknown, not guessed.
 
 ## Documentation

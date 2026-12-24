@@ -140,6 +140,9 @@ func TestOrdinaryDatabaseUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if db.Superuser {
+		t.Error("an ordinary user is reported as a superuser")
+	}
 	if err := db.InTenant(ctx, db.DefaultTenant, func(tx pgx.Tx) error { return tx.QueryRow(ctx, insertApp).Scan(new(string)) }); err != nil {
 		t.Error(err)
 	}

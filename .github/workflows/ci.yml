@@ -13,7 +13,7 @@ jobs:
     services:
       postgres:
         # The runner's own pg_dump is version 16. The container job uses 17.
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
         env: {POSTGRES_PASSWORD: test}
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
@@ -58,5 +58,22 @@ jobs:
           docker compose up --build --detach --wait --wait-timeout 180
           curl --fail --silent http://localhost:8080/api/v1/setup
           docker compose exec -T keyphoenix /keyphoenix verify-audit
+      - name: Keyphoenix signs in to the database as an ordinary user
+        run: |
+          test "$(docker compose exec -T db psql -U postgres -Atc "SELECT rolsuper OR rolbypassrls OR rolcreaterole FROM pg_roles WHERE rolname = 'keyphoenix'")" = f
+      - name: Known vulnerabilities in the container image
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro
+          anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+          docker:keyphoenix:local --fail-on high --only-fixed
       - if: failure()
         run: docker compose logs
+  secrets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - name: Secrets committed by mistake, in every commit
+        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git . --redact --verbose

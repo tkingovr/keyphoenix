@@ -116,7 +116,7 @@ export function Account({ session }: { session: Session }) {
       </section>
       <section>
         <h2>API tokens</h2>
-        <p className="lead">Scripts use a token to call the <a href="/api/v1/openapi.yaml">Keyphoenix API</a> with your role. A token cannot approve changes or manage people.</p>
+        <p className="lead">Scripts use a token to call the <a href="/api/v1/openapi.yaml">Keyphoenix API</a> with your role. A token cannot approve changes or manage connections and people.</p>
         <Problem>{error}</Problem>
         {value && (
           <div className="secret" role="status">

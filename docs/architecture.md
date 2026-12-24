@@ -20,7 +20,7 @@ One Go program serves the API, the web pages and background work. PostgreSQL hol
 
 **Sign-in.** Passwords use argon2id. Session and token values are random, and only their hashes are stored. Sessions end after 12 hours, or one hour without use. Changing a password ends other sessions and deletes API tokens. There is no second factor or single sign-on yet.
 
-**Access.** The route table in `httpapi.go` states the permission for each route. An API token has its owner's role, minus approving changes and managing people. Requesting and approving changes are separate permissions; nothing uses them yet.
+**Access.** The route table in `httpapi.go` states the permission for each route. An API token has its owner's role, minus approving changes and managing connections and people. Changing a person's role ends their sessions and tokens. Requesting and approving changes are separate permissions; nothing uses them yet.
 
 **Keys.** The master key stays outside the database. Separate keys are derived from it for encryption, the audit log and a startup check. Each connection's private key is encrypted with AES-256-GCM and bound to its tenant, connection and certificate, so a copy in another row cannot be opened. A key ID is stored with every encrypted value and audit entry, ready for key rotation, which does not exist yet.
 

@@ -42,6 +42,9 @@ type DB struct {
 	// DefaultTenant is the organization people sign in to. The first release
 	// creates only this one.
 	DefaultTenant string
+	// Superuser is true when the login itself has unlimited rights, which
+	// weakens every protection that relies on AppRole.
+	Superuser bool
 }
 
 // Open applies missing migrations, checks that masterKey is the one this
@@ -65,7 +68,8 @@ func Open(ctx context.Context, url string, masterKey []byte) (*DB, error) {
 	db := &DB{pool: pool}
 	var bypass bool
 	err = pool.QueryRow(ctx, `SELECT (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user),
-		(SELECT id::text FROM tenants WHERE is_default)`).Scan(&bypass, &db.DefaultTenant)
+		(SELECT rolsuper FROM pg_roles WHERE rolname = session_user),
+		(SELECT id::text FROM tenants WHERE is_default)`).Scan(&bypass, &db.Superuser, &db.DefaultTenant)
 	if err == nil && bypass {
 		err = fmt.Errorf("database role %s can bypass tenant isolation; remove its SUPERUSER and BYPASSRLS attributes", AppRole)
 	}

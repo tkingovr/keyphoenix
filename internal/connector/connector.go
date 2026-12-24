@@ -78,6 +78,9 @@ type Field struct {
 	Help     string `json:"help"`
 	Format   string `json:"format"` // guid or boolean
 	Required bool   `json:"required"`
+	// Fixed fields say which provider account this is. They cannot change once
+	// records exist, or two accounts' records would mix.
+	Fixed bool `json:"fixed"`
 }
 
 // Descriptor is what a connector says about itself.

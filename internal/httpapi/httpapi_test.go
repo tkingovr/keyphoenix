@@ -196,7 +196,7 @@ func TestAccessRules(t *testing.T) {
 			return true
 		}
 		role, token := strings.CutSuffix(who, " token")
-		if token && (a.person || a.perm == auth.ManageUsers || a.perm == auth.ApproveChanges) {
+		if token && (a.person || a.perm == auth.ManageUsers || a.perm == auth.ManageConnections || a.perm == auth.ApproveChanges) {
 			return false
 		}
 		return slices.Contains(auth.Roles[role], a.perm)
@@ -244,7 +244,9 @@ func TestSessionsEnd(t *testing.T) {
 	other = e.signIn("viewer1")
 	other.must("PUT", "/account/password", m{"current_password": password, "new_password": password + "!"})
 	gone("password changed", viewer, script)
-	other.must("GET", "/session", nil)
+	script = other.script()
+	admin.must("PATCH", "/users/"+id, m{"role": "admin"})
+	gone("role changed", other, script)
 
 	admin.must("PATCH", "/users/"+id, m{"disabled": true})
 	gone("disabled", other)
@@ -398,6 +400,10 @@ func TestEntraConnectionFromStartToFinish(t *testing.T) {
 	if status, _ := e.visitor().call("POST", "/session", m{"username": "CANARY-typed-in-wrong-box", "password": "CANARY-password"}); status != 401 {
 		t.Error("wrong sign-in accepted")
 	}
+	if status, _ := admin.call("PUT", path, m{"name": "Contoso", "config": m{"tenant_id": clientID, "client_id": clientID}}); status != 422 {
+		t.Errorf("connection moved to another tenant: %d", status)
+	}
+	admin.must("PUT", path, m{"name": "Contoso Ltd", "config": m{"tenant_id": tenantID, "client_id": clientID}})
 	if status, _ := admin.call("PUT", path, m{"name": "Contoso", "config": m{"tenant_id": "CANARY-secret", "client_id": clientID}}); status != 422 {
 		t.Error("invalid setting accepted")
 	}

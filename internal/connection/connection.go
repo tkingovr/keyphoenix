@@ -261,6 +261,11 @@ func (s *Service) Update(ctx context.Context, p *auth.Principal, id, name string
 		if config, err = connector.CleanConfig(d, config); err != nil {
 			return auth.Invalid(err.Error())
 		}
+		for _, f := range d.Fields {
+			if f.Fixed && config[f.Key] != c.Config[f.Key] {
+				return auth.Invalid("The " + f.Label + " cannot change. Add a new connection instead.")
+			}
+		}
 		if _, err := tx.Exec(ctx, `UPDATE connections SET name = $2, config = $3, updated_at = now() WHERE id = $1`, id, name, config); err != nil {
 			return err
 		}

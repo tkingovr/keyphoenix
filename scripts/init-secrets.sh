@@ -9,6 +9,7 @@ if [ -e secrets ]; then
 fi
 umask 077
 mkdir secrets
+openssl rand -hex 32 > secrets/database_admin_password
 password=$(openssl rand -hex 32)
 printf %s "$password" > secrets/database_password
 printf 'postgres://keyphoenix:%s@db:5432/keyphoenix?sslmode=disable' "$password" > secrets/database_url

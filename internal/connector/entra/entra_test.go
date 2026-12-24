@@ -60,7 +60,9 @@ func TestCheckOutcomes(t *testing.T) {
 		{"everything", append([]string{}, usefulPermissions...), true, true, "connected", map[string]connector.CheckOutcome{
 			"sign_ins": connector.Passed, "credential_use": connector.Passed, "credential_policy": connector.Passed}},
 		{"no consent", nil, true, false, "failed", map[string]connector.CheckOutcome{"applications": connector.MissingPermission}},
-		{"can write", append([]string{"Application.ReadWrite.All"}, usefulPermissions...), true, false, "limited", map[string]connector.CheckOutcome{
+		{"can write", append([]string{"Application.ReadWrite.All"}, usefulPermissions...), true, false, "failed", map[string]connector.CheckOutcome{
+			"own_access": connector.Failed}},
+		{"reads too much", append([]string{"Group.Read.All"}, usefulPermissions...), true, false, "limited", map[string]connector.CheckOutcome{
 			"own_access": connector.Attention}},
 	}
 	for _, tc := range cases {
@@ -105,6 +107,18 @@ func assertClean(t *testing.T, v any) {
 	for _, canary := range []string{entrasim.SecretHint, entrasim.PrivateNote, entrasim.AccessToken} {
 		if strings.Contains(string(b), canary) {
 			t.Errorf("result contains %q", canary)
+		}
+	}
+}
+
+func TestReadOnlyNames(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Application.Read.All": true, "User.ReadBasic.All": true, "AuditLogsQuery-Entra.Read.All": true, "Policy.Read.ConditionalAccess": true,
+		"Application.ReadWrite.All": false, "Application.ReadWrite.OwnedBy": false, "Mail.Send": false,
+		"Sites.FullControl.All": false, "RoleManagement.ReadWrite.Directory": false, "User.ReadUpdate.All": false,
+	} {
+		if got := readOnly.MatchString(name); got != want {
+			t.Errorf("readOnly(%s) = %v", name, got)
 		}
 	}
 }

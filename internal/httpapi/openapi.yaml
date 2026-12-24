@@ -129,7 +129,7 @@ paths:
     patch:
       summary: Change a person's role, access or password
       description: >-
-        Ends the person's sessions.
+        Ends the person's sessions and deletes their API tokens.
       x-permission: "users.manage, person"
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/UserChange'}}}}
       responses:
@@ -153,7 +153,7 @@ paths:
       summary: Add a connection
       description: >-
         For a connector that uses a certificate, Keyphoenix also creates one. Demonstration and real connections cannot exist together.
-      x-permission: "connections.manage"
+      x-permission: "connections.manage, person"
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewConnection'}}}}
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Connection'}}}}
@@ -169,7 +169,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     put:
       summary: Change a connection
-      x-permission: "connections.manage"
+      x-permission: "connections.manage, person"
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ConnectionChange'}}}}
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Connection'}}}}
@@ -178,7 +178,7 @@ paths:
       summary: Remove a connection
       description: >-
         Removes Keyphoenix's key and everything found through the connection. Nothing changes at the provider.
-      x-permission: "connections.manage"
+      x-permission: "connections.manage, person"
       responses:
         '204': {description: Done}
         default: {$ref: '#/components/responses/Error'}
@@ -200,7 +200,7 @@ paths:
       summary: Create a replacement certificate
       description: >-
         The current certificate stays in use until the new one is activated.
-      x-permission: "connections.manage"
+      x-permission: "connections.manage, person"
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Connection'}}}}
         default: {$ref: '#/components/responses/Error'}
@@ -211,7 +211,7 @@ paths:
       summary: Switch to the replacement certificate
       description: >-
         Signs in with the new certificate first. If that fails, nothing changes.
-      x-permission: "connections.manage"
+      x-permission: "connections.manage, person"
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Connection'}}}}
         default: {$ref: '#/components/responses/Error'}
@@ -369,6 +369,7 @@ components:
         label: {type: string}
         help: {type: string}
         format: {type: string, enum: [guid, boolean]}
+        fixed: {type: boolean, description: Cannot change once the connection exists.}
         required: {type: boolean}
     Capability:
       type: object

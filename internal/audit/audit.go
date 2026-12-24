@@ -297,9 +297,10 @@ func ParseCheckpoints(data string) ([]Checkpoint, error) {
 }
 
 // Redaction is a safety net. Callers must not pass secrets in the first place.
+// The last value pattern is the form of client secrets that Entra creates.
 var (
 	sensitiveKey   = regexp.MustCompile(`(?i)(password|secret|token|private_?key|assertion|authorization|cookie|hint)`)
-	sensitiveValue = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.|-----BEGIN [A-Z ]*PRIVATE KEY|(?i:bearer )\S{8,}|kpx_\S+`)
+	sensitiveValue = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.|-----BEGIN [A-Z ]*PRIVATE KEY|(?i:bearer )\S{8,}|kpx_\S+|[A-Za-z0-9_~.-]{3}\dQ~[A-Za-z0-9_~.-]{20,}`)
 )
 
 const redacted = "[redacted]"
@@ -314,7 +315,7 @@ func redact(details []byte) ([]byte, error) {
 		switch v := v.(type) {
 		case map[string]any:
 			for k, inner := range v {
-				if _, text := inner.(string); text && sensitiveKey.MatchString(k) {
+				if _, yesNo := inner.(bool); inner != nil && !yesNo && sensitiveKey.MatchString(k) {
 					v[k] = redacted
 				} else {
 					v[k] = walk(inner)

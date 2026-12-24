@@ -5,7 +5,7 @@ import { Lifetime } from './lifetime'
 import { useCan } from './session'
 import { Confirm, Form, Input, Problem, date, dateTime, useAction, useLoad } from './ui'
 
-const statusText = { connected: 'Connected', limited: 'Connected with limits', failed: 'Not connected' }
+const statusText = { connected: 'Connected', limited: 'Connected with limits', failed: 'Not ready' }
 
 function Status({ run }: { run: CheckRun | null }) {
   return <span className={`status ${run?.status ?? 'untested'}`}>{run ? statusText[run.status] : 'Not tested yet'}</span>
@@ -92,15 +92,15 @@ export function NewConnection() {
   )
 }
 
-function Settings({ connector, values = {} }: { connector: Connector; values?: Record<string, string> }) {
+function Settings({ connector, values }: { connector: Connector; values?: Record<string, string> }) {
   return connector.fields.map((f) => f.format === 'boolean'
     ? (
       <div className="field check" key={f.key}>
-        <label><input type="checkbox" name={f.key} value="true" defaultChecked={values[f.key] === 'true'} /> {f.label}</label>
+        <label><input type="checkbox" name={f.key} value="true" defaultChecked={values?.[f.key] === 'true'} /> {f.label}</label>
         <p className="help">{f.help}</p>
       </div>
     )
-    : <Input key={f.key} label={f.label} help={f.help} name={f.key} required={f.required} defaultValue={values[f.key]} autoComplete="off" spellCheck={false} className="id" />)
+    : <Input key={f.key} label={f.label} help={values && f.fixed ? 'This cannot change. Add a new connection for another one.' : f.help} readOnly={!!values && f.fixed} name={f.key} required={f.required} defaultValue={values?.[f.key]} autoComplete="off" spellCheck={false} className="id" />)
 }
 
 export function ConnectionPage() {
@@ -260,7 +260,7 @@ function Pending({ connection, pending, onDone }: { connection: Connection; pend
 
 const outcomeText: Record<Outcome, string> = {
   passed: 'Works', missing_permission: 'No permission', license_required: 'Needs a license',
-  attention: 'Too much access', failed: 'Failed', skipped: 'Not tested',
+  attention: 'More than needed', failed: 'Failed', skipped: 'Not tested',
 }
 
 function Checks({ run }: { run: CheckRun }) {

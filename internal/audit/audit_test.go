@@ -115,6 +115,9 @@ func TestSecretsAreRedacted(t *testing.T) {
 		"client_secret": "canary-1",
 		"nested":        []any{map[string]any{"hint": "canary-2"}},
 		"message":       "sent eyJhbGciOiJSUzI1NiJ9.canary-3.sig",
+		"secrets":       []any{"canary-4"},
+		"credentials":   map[string]any{"token": map[string]any{"value": "canary-5"}},
+		"note":          "pasted abc8Q~" + "canary-6_abcdefghijklmnopqrstuv here",
 		"kept":          "visible",
 	}})
 	if err != nil {
