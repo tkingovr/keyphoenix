@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Version | 0.3, 2026-12-24 |
+| Version | 0.4, 2026-12-24 |
 | Covers | First release: application, connector framework, Microsoft Entra and demonstration connectors, workflow engine, credential operations, AI assistant |
 | Method | STRIDE per component, cross-referenced to OWASP guidance |
-| Status | Design-stage. Stage 1 controls were checked against [draft PR 2](https://github.com/tkingovr/keyphoenix/pull/2) at commit `44a4d21`; see [Stage 1 check](#stage-1-check). Later stages are design only. A control counts only when its test passes |
+| Status | Design-stage. Stage 1 controls were checked against [draft PR 2](https://github.com/tkingovr/keyphoenix/pull/2) at commit `b98c662`; see [Stage 1 check](#stage-1-check). Later stages are design only. A control counts only when its test passes |
 
 ## 1. Summary
 
@@ -265,7 +265,7 @@ Stages follow the release plan: **1** foundation, **2** inventory and monitoring
 
 ### Stage 1 check
 
-Code review and Go test run against commit `44a4d21` of PR 2, on simulated Entra data. No call has been proven in a real tenant.
+Code review and Go test run against commit `b98c662` of PR 2, on simulated Entra data. An earlier check of `44a4d21` found gaps in K7, K9, K14, K16 and K21, which this commit addresses. No call has been proven in a real tenant.
 
 | Control | Result | Evidence or gap |
 |---|---|---|
@@ -274,23 +274,23 @@ Code review and Go test run against commit `44a4d21` of PR 2, on simulated Entra
 | K4 | Met | `TestSessionsEnd`. The web pages keep no token in browser storage |
 | K5 | Partly | `TestSignInIsLimited`, `TestClientIP`. Same per-account gap as K1 |
 | K6 | Met | `TestCrossSiteAndMalformedRequests` |
-| K7 | **Gap** | `TestAccessRules` tries every route as every role. But an API token can manage connections, and a token gains rights when its owner is promoted |
+| K7 | Met | `TestAccessRules` tries every route as every role. Tokens cannot approve or manage people or connections, and are deleted on a role change (`TestSessionsEnd`) |
 | K8 | Met | Unknown fields, oversized bodies and wrong types are refused |
-| K9 | **Gap** | `TestTenantsAreIsolated` and `TestEveryTableIsIsolated` pass. But the Compose database login is a superuser, so code able to run any SQL could leave the restricted role |
+| K9 | Met | `TestTenantsAreIsolated`, `TestEveryTableIsIsolated`. The Compose login is an ordinary user, which CI checks. It still owns the tables (R17). A connection cannot move to another Entra tenant |
 | K10 | Partly | Strict content security policy; names refuse invisible characters. Names from Entra and CSV exports arrive in stage 2 |
 | K11 | Met | `TestVerifyDetectsTampering`, `TestDatabaseRefusesEdits`, `TestConcurrentWritesKeepOneChain` |
 | K12 | Partly | Checkpoints go to a file and the log on the same host. The operator must copy them elsewhere (S6) |
 | K13 | Partly | Graph answers are decoded into named fields only. Marker tests across storage and exports need discovery, in stage 2 |
-| K14 | **Gap** | Redaction covers audit details only, and misses lists and objects under a sensitive name, and Entra-style secrets in free text |
+| K14 | Partly | `TestSecretsAreRedacted` covers nested values and Entra-style secrets in audit details. Free-text fields do not yet warn about secrets, and other secret formats can pass (R9) |
 | K15 | Met, except rotation | `TestSealOpen`, `TestOpenTwiceAndWrongKey`. Rotation is missing (R14) |
-| K16 | Partly | Go and npm vulnerability checks run on every change and daily. No image or secret scanning, no bill of materials, base images not pinned by digest |
+| K16 | Partly | Go, npm, container image and committed-secret checks run in CI. Base images are pinned by digest. A bill of materials and signed releases come with the first release |
 | K17 | Met | `TestRegistryRefusesWriteCapabilities`, `TestDiscoverHoldsConnectorToDeclaration` |
 | K18 | Met | No write interface, credential or call exists. `TestDemonstrationNeverMixesWithRealData` |
 | K19 | Met for stage 1 | Only Microsoft's two hosts, checked at connection time, no redirects. `TestTokenStaysWithGraph`, `TestClientRefuses`. Nothing in CI yet stops new code from using another client |
 | K20 | Partly | The connector contract and database can record a partial scan. Behavior arrives in stage 2 |
-| K21 | Partly | Extra permissions are named, but a read identity that can write still counts as working. Own-certificate expiry alerts are not built |
+| K21 | Partly | A read identity that can write, or holds a permission Keyphoenix cannot recognize, fails the connection test (`TestCheckOutcomes`, `TestReadOnlyNames`). Own-certificate expiry alerts are not built |
 
-K3 applies once single sign-on exists. The gaps in K7 and K9 should close before stage 1 merges, and those in K14 and K21 before stage 2 stores real data. All were sent to the build.
+K3 applies once single sign-on exists. Nothing found in this check blocks stage 1 from merging. A second factor (R15), key rotation (R14) and separate database logins (R17) must land before stage 3 enables any write.
 
 ## 7. Write access to Entra
 
@@ -364,7 +364,6 @@ Review this document at the end of each stage, and before merging any change tha
 Open items that could change the model:
 
 - Prove the scoped custom role in section 7 in a test tenant.
-- Check the stage 1 gaps again once they are fixed.
 - Choose the default checkpoint destination.
 - Confirm how a legal request to erase personal data is met when names appear in the audit chain. Storing directory ids instead of names in entries would help.
 
