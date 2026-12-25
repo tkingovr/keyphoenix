@@ -44,6 +44,7 @@ const usage = `Usage: keyphoenix [command]
   verify-audit        check the audit log against its checkpoints
                       with --public-key KEY: check without the master key
   healthcheck         ask a running server on this machine whether it is healthy
+  healthcheck worker  check that a worker with these settings can do its work
 `
 
 func main() {
@@ -73,7 +74,11 @@ func main() {
 	case "verify-audit":
 		err = verifyAudit(ctx, os.Args[2:])
 	case "healthcheck":
-		err = healthcheck(ctx)
+		if len(os.Args) > 2 && os.Args[2] == "worker" {
+			err = workerHealthcheck(ctx)
+		} else {
+			err = healthcheck(ctx)
+		}
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -179,23 +184,15 @@ func registry() (*connector.Registry, error) {
 // server connects to nothing but the database. It listens on no port, and
 // is the only long-running process with the key that opens connection keys.
 func work(ctx context.Context) error {
-	key, err := config.Key(os.Getenv, "KEYPHOENIX_WORKER_KEY")
-	if err != nil {
-		return err
-	}
 	delivery, err := config.LoadAlerts(os.Getenv)
 	if err != nil {
 		return err
 	}
-	a, err := open(ctx)
+	a, keys, err := openWorker(ctx)
 	if err != nil {
 		return err
 	}
 	defer a.db.Close()
-	keys, err := a.db.Keyring(ctx, key, secretbox.ConnectionKeys)
-	if err != nil {
-		return err
-	}
 	registry, err := registry()
 	if err != nil {
 		return err
@@ -215,6 +212,35 @@ func work(ctx context.Context) error {
 	wg.Go(func() { alerts.Run(ctx) })
 	wg.Wait() // running work is recorded as stopped before the database closes
 	return nil
+}
+
+func openWorker(ctx context.Context) (*app, *secretbox.Keyring, error) {
+	key, err := config.Key(os.Getenv, "KEYPHOENIX_WORKER_KEY")
+	if err != nil {
+		return nil, nil, err
+	}
+	a, err := open(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	keys, err := a.db.Keyring(ctx, key, secretbox.ConnectionKeys)
+	if err != nil {
+		a.db.Close()
+		return nil, nil, err
+	}
+	return a, keys, nil
+}
+
+// workerHealthcheck proves that the database answers and that the keys match
+// it. The worker listens on no port to ask; its container shows that it runs.
+func workerHealthcheck(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	a, _, err := openWorker(ctx)
+	if err == nil {
+		a.db.Close()
+	}
+	return err
 }
 
 func serve(ctx context.Context) error {

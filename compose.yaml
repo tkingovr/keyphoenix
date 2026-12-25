@@ -64,7 +64,11 @@ services:
       KEYPHOENIX_SMTP_PASSWORD_FILE: ${KEYPHOENIX_SMTP_USERNAME:+/run/secrets/smtp_password}
       KEYPHOENIX_WEBHOOK_INSIDE_HOSTS: ${KEYPHOENIX_WEBHOOK_INSIDE_HOSTS:-}
     secrets: [database_url, master_key, worker_key, smtp_password]
-    healthcheck: {disable: true} # it stops when it cannot work, and restarts
+    healthcheck:
+      test: [CMD, /keyphoenix, healthcheck, worker]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
