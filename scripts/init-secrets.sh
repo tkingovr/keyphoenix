@@ -10,6 +10,11 @@ fi
 umask 077
 mkdir secrets
 openssl rand -hex 32 > secrets/database_admin_password
+# Two database logins: one that owns the tables, for "keyphoenix migrate", and
+# one that can only serve, for the server.
+owner=$(openssl rand -hex 32)
+printf %s "$owner" > secrets/database_owner_password
+printf 'postgres://keyphoenix_owner:%s@db:5432/keyphoenix?sslmode=disable' "$owner" > secrets/migration_database_url
 password=$(openssl rand -hex 32)
 printf %s "$password" > secrets/database_password
 printf 'postgres://keyphoenix:%s@db:5432/keyphoenix?sslmode=disable' "$password" > secrets/database_url

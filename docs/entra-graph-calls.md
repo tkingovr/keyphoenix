@@ -15,6 +15,7 @@ Every call Keyphoenix makes or plans to make. **Documented** means checked again
 | `GET /servicePrincipals/{id}/owners` | Application.Read.All | Yes | Yes | No |
 | `GET /servicePrincipals/{id}/appRoleAssignedTo` | Application.Read.All | Yes | Yes | No |
 | `GET /servicePrincipals/{id}/appRoleAssignments` | Application.Read.All | Yes | Yes | No |
+| `GET /roleManagement/directory/roleAssignments`, filtered to Keyphoenix itself | RoleManagement.Read.Directory | No, but without it Keyphoenix cannot confirm that it holds no Entra role | Yes | No |
 | `GET /applications/delta`, `GET /servicePrincipals/delta` | Application.Read.All | No | Yes | No |
 | `GET /users`, for owner names | User.Read.All | No | Yes | No |
 | `GET /servicePrincipals/{id}/oauth2PermissionGrants` | Directory.Read.All | No | Yes | No |
@@ -27,6 +28,7 @@ Every call Keyphoenix makes or plans to make. **Documented** means checked again
 - Is `User.Read.All` enough to show owner names in the two owner calls? The test reads `/users`, which is not the same thing.
 - Which error codes do a missing license, missing consent and an unknown certificate return? Keyphoenix explains the documented ones and shows the code for the rest.
 - How long after consent do the calls start to work?
+- Does the role assignment filter `principalId eq '{id}'` return every Entra role held by a service principal, including custom and scoped ones? Roles that arrive through a group are known to be missing: Microsoft lists those only in a beta call.
 - Does `$deltatoken=latest` work for applications and service principals? Microsoft documents it for directory resources in general.
 
 ## Write calls, planned for a later stage

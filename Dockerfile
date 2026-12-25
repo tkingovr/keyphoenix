@@ -1,7 +1,8 @@
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci
+# Packages may not run their own scripts while installing.
+RUN npm ci --ignore-scripts
 COPY web/ ./
 RUN npm run build
 

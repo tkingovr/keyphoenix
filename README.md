@@ -32,7 +32,7 @@ To serve other people, back up or upgrade, read [docs/install.md](docs/install.m
 
 - **Read-only.** This release has no code that can change anything in Entra, and refuses connectors that claim to.
 - **No secret values.** Keyphoenix never asks for the secrets it tracks and has nowhere to store them.
-- **People decide.** API tokens can never approve changes, or manage connections and people.
+- **People decide.** API tokens can never approve changes, or manage connections and people. A token can only view unless you give it more.
 - **Unknown stays unknown.** What a provider does not say is shown as unknown, not guessed.
 
 ## Documentation
@@ -41,6 +41,7 @@ To serve other people, back up or upgrade, read [docs/install.md](docs/install.m
 - [Architecture and data model](docs/architecture.md)
 - [Connectors](docs/connectors.md)
 - [Microsoft Graph calls](docs/entra-graph-calls.md)
+- [Threat model](docs/THREAT_MODEL.md)
 - [Market analysis](MARKET_ANALYSIS.md)
 - API: [openapi.yaml](internal/httpapi/openapi.yaml), also served at `/api/v1/openapi.yaml`
 

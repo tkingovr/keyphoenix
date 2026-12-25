@@ -38,7 +38,7 @@ jobs:
         with: {node-version: 22}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
-      - run: npm ci
+      - run: npm ci --ignore-scripts
         working-directory: web
       - run: npm run build
         working-directory: web
@@ -58,9 +58,23 @@ jobs:
           docker compose up --build --detach --wait --wait-timeout 180
           curl --fail --silent http://localhost:8080/api/v1/setup
           docker compose exec -T keyphoenix /keyphoenix verify-audit
-      - name: Keyphoenix signs in to the database as an ordinary user
+      - name: The audit log can be checked without the master key
         run: |
-          test "$(docker compose exec -T db psql -U postgres -Atc "SELECT rolsuper OR rolbypassrls OR rolcreaterole FROM pg_roles WHERE rolname = 'keyphoenix'")" = f
+          key=$(docker compose exec -T keyphoenix /keyphoenix audit-key | sed 's/.*"public_key":"\([^"]*\)".*/\1/')
+          docker compose exec -T -e KEYPHOENIX_MASTER_KEY_FILE= keyphoenix /keyphoenix verify-audit --public-key "$key"
+      - name: Keyphoenix serves as a database user that owns nothing
+        run: |
+          test "$(docker compose exec -T db psql -U postgres -Atc "SELECT bool_or(rolsuper OR rolbypassrls OR rolcreaterole) FROM pg_roles WHERE rolname IN ('keyphoenix', 'keyphoenix_owner')")" = f
+          test "$(docker compose exec -T db psql -U postgres -d keyphoenix -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND pg_has_role('keyphoenix', relowner, 'MEMBER')")" = 0
+      - name: The master key can be replaced
+        run: |
+          docker compose stop keyphoenix
+          docker compose run --rm --no-deps -T keyphoenix genkey > secrets/new_master_key
+          chmod 644 secrets/new_master_key
+          docker compose run --rm --no-deps -T -v "$PWD/secrets/new_master_key:/run/secrets/new_master_key:ro" -e KEYPHOENIX_NEW_MASTER_KEY_FILE=/run/secrets/new_master_key migrate rotate-master-key
+          mv secrets/new_master_key secrets/master_key
+          docker compose up --detach --wait --wait-timeout 120
+          docker compose exec -T keyphoenix /keyphoenix verify-audit
       - name: Known vulnerabilities in the container image
         run: >-
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro

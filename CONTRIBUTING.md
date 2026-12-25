@@ -19,5 +19,6 @@ For work on the web pages, run the server on port 8080 and `npm --prefix web run
 - Every connector passes `connectortest.Run` and declares every capability.
 - Outgoing requests use a client from `internal/netguard`.
 - Migrations are never edited after a release. Add a new one.
+- The server serves with a database login that owns nothing. Anything that needs the owner belongs in `keyphoenix migrate`.
 
 After changing dependencies, run `scripts/notices.sh`. It stops at a license that does not suit Apache-2.0.
