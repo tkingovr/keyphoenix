@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -63,7 +64,10 @@ const (
 )
 
 // Permissions this connector can make use of. Any other is more than it needs.
-var usefulPermissions = []string{"Application.Read.All", "Directory.Read.All", "User.Read.All", "AuditLog.Read.All", "Policy.Read.All"}
+var usefulPermissions = []string{"Application.Read.All", "Directory.Read.All", "User.Read.All", "AuditLog.Read.All", "Policy.Read.All", rolesPermission}
+
+// rolesPermission lets Keyphoenix see whether it was given an Entra role.
+const rolesPermission = "RoleManagement.Read.Directory"
 
 // readOnly matches names such as Application.Read.All and User.ReadBasic.All, but
 // not Application.ReadWrite.All or Mail.Send.
@@ -99,8 +103,8 @@ func probes(clientID string, preview bool) []probe {
 		{Check: connector.Check{ID: "assigned_to", Name: "Who is assigned to an application", Purpose: "Helps to find what depends on an application.",
 			Call: "GET /servicePrincipals/{id}/appRoleAssignedTo", Permission: read, Required: true, DocsURL: docs + "serviceprincipal-list-approleassignedto"},
 			address: v1 + "/servicePrincipals" + self + "/appRoleAssignedTo?$top=1"},
-		{Check: connector.Check{ID: "own_access", Name: "Keyphoenix's own access", Purpose: "Reads what an application may do, and confirms that Keyphoenix has no more access than it needs.",
-			Call: "GET /servicePrincipals/{id}/appRoleAssignments", Permission: read, Required: true, DocsURL: docs + "serviceprincipal-list-approleassignments"},
+		{Check: connector.Check{ID: "own_access", Name: "Keyphoenix's own access", Purpose: "Reads what an application may do, and confirms that Keyphoenix has no more access than it needs: no permission that can change anything, and no Entra role.",
+			Call: "GET /servicePrincipals/{id}/appRoleAssignments, GET /roleManagement/directory/roleAssignments", Permission: read, Required: true, DocsURL: docs + "serviceprincipal-list-approleassignments"},
 			run: func(ctx context.Context, g *graph) (connector.CheckOutcome, string, error) {
 				return ownAccess(ctx, g, self)
 			}},
@@ -168,15 +172,25 @@ func (c *Connector) Check(ctx context.Context, t connector.Target) []connector.C
 	return out
 }
 
-// ownAccess compares what Keyphoenix was granted with what it can use.
+// ownAccess compares what Keyphoenix was granted with what it can use. Access
+// reaches an application two ways: Graph permissions, and Entra roles such as
+// Application Administrator. Both are read, on every page.
 func ownAccess(ctx context.Context, g *graph, self string) (connector.CheckOutcome, string, error) {
-	var granted struct {
-		Value []struct {
-			AppRoleID  string `json:"appRoleId"`
-			ResourceID string `json:"resourceId"`
-		} `json:"value"`
+	var me struct {
+		ID string `json:"id"`
 	}
-	if err := g.get(ctx, v1+"/servicePrincipals"+self+"/appRoleAssignments", &granted); err != nil {
+	if err := g.get(ctx, v1+"/servicePrincipals"+self+"?$select=id", &me); err != nil {
+		return "", "", err
+	}
+	if !objectID.MatchString(me.ID) {
+		return "", "", errors.New("Microsoft Graph sent an answer that could not be read")
+	}
+	type grant struct {
+		AppRoleID  string `json:"appRoleId"`
+		ResourceID string `json:"resourceId"`
+	}
+	granted, err := list[grant](ctx, g, v1+"/servicePrincipals"+self+"/appRoleAssignments")
+	if err != nil {
 		return "", "", err
 	}
 	var msGraph struct {
@@ -191,7 +205,7 @@ func ownAccess(ctx context.Context, g *graph, self string) (connector.CheckOutco
 	}
 	var excess, writes []string
 	other := 0
-	for _, a := range granted.Value {
+	for _, a := range granted {
 		name := ""
 		for _, r := range msGraph.AppRoles {
 			if a.ResourceID == msGraph.ID && r.ID == a.AppRoleID && oDataID.MatchString(strings.ReplaceAll(r.Value, "-", "_")) {
@@ -209,15 +223,34 @@ func ownAccess(ctx context.Context, g *graph, self string) (connector.CheckOutco
 	if other > 0 {
 		writes = append(writes, fmt.Sprintf("%d permission(s) that Keyphoenix cannot recognize", other))
 	}
+	// An Entra role can allow changes that no Graph permission shows. Keyphoenix
+	// needs none, so any role is refused without judging what it allows.
+	roles, rolesErr := list[anyItem](ctx, g, v1+"/roleManagement/directory/roleAssignments?$select=id&$filter="+
+		strings.ReplaceAll(url.QueryEscape("principalId eq '"+me.ID+"'"), "+", "%20"))
+	var ge *graphError
+	if rolesErr != nil && !(errors.As(rolesErr, &ge) && ge.Status == http.StatusForbidden) {
+		return "", "", rolesErr
+	}
+	if len(roles) > 0 {
+		writes = append(writes, fmt.Sprintf("%d Entra role assignment(s)", len(roles)))
+	}
 	if len(writes) > 0 {
 		slices.Sort(writes)
 		return connector.Failed, "Keyphoenix must not be able to change anything. Remove in Entra: " + strings.Join(append(writes, excess...), ", ") + ".", nil
 	}
-	if len(excess) == 0 {
-		return connector.Passed, "Keyphoenix has only read permissions that it can use.", nil
-	}
 	slices.Sort(excess)
-	return connector.Attention, "Keyphoenix has more access than it needs. Remove in Entra: " + strings.Join(excess, ", ") + ".", nil
+	var notes []string
+	if len(excess) > 0 {
+		notes = append(notes, "Keyphoenix has more access than it needs. Remove in Entra: "+strings.Join(excess, ", ")+".")
+	}
+	if rolesErr != nil {
+		notes = append(notes, "Keyphoenix could not confirm that it holds no Entra role, which could allow changes. Grant the application permission "+
+			rolesPermission+" and admin consent, or check its role assignments in Entra yourself.")
+	}
+	if len(notes) > 0 {
+		return connector.Attention, strings.Join(notes, " "), nil
+	}
+	return connector.Passed, "Keyphoenix has only read permissions that it can use, and no Entra role.", nil
 }
 
 func explainSignIn(err error) string {

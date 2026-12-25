@@ -53,6 +53,7 @@ func TestCheckOutcomes(t *testing.T) {
 		want        map[string]connector.CheckOutcome
 	}{
 		{"core permission only", []string{"Application.Read.All"}, true, false, "limited", map[string]connector.CheckOutcome{
+			"own_access":  connector.Attention,
 			"owner_names": connector.MissingPermission, "delegated_permissions": connector.MissingPermission,
 			"sign_ins": connector.MissingPermission, "credential_policy": connector.MissingPermission, "credential_use": connector.Skipped}},
 		{"free tenant", append([]string{}, usefulPermissions...), false, false, "limited", map[string]connector.CheckOutcome{
@@ -120,6 +121,44 @@ func TestReadOnlyNames(t *testing.T) {
 		if got := readOnly.MatchString(name); got != want {
 			t.Errorf("readOnly(%s) = %v", name, got)
 		}
+	}
+}
+
+// A write permission is not the only way to change applications: an Entra role
+// such as Application Administrator allows it with read permissions alone.
+func TestEntraRoleIsRefused(t *testing.T) {
+	sim, c, target := setup(t, usefulPermissions...)
+	sim.Premium = true
+	if got := outcomes(c.Check(context.Background(), target))["own_access"]; got != connector.Passed {
+		t.Fatalf("without a role: %s", got)
+	}
+	sim.Roles = 1
+	checks := c.Check(context.Background(), target)
+	i := slices.IndexFunc(checks, func(c connector.Check) bool { return c.ID == "own_access" })
+	if checks[i].Outcome != connector.Failed || !strings.Contains(checks[i].Detail, "1 Entra role assignment") || connector.Status(checks) != "failed" {
+		t.Errorf("with a role: %s %s", checks[i].Outcome, checks[i].Detail)
+	}
+	// Without the permission to look, the result must not read as a pass.
+	sim.Permissions = []string{"Application.Read.All"}
+	checks = c.Check(context.Background(), target)
+	if checks[i].Outcome != connector.Attention || !strings.Contains(checks[i].Detail, rolesPermission) {
+		t.Errorf("role unknown: %s %s", checks[i].Outcome, checks[i].Detail)
+	}
+}
+
+// A write permission on a later page must still be found.
+func TestOwnAccessReadsEveryPage(t *testing.T) {
+	sim, c, target := setup(t, append(append([]string{}, usefulPermissions...), "Application.ReadWrite.All")...)
+	sim.PageSize = 2
+	if got := outcomes(c.Check(context.Background(), target))["own_access"]; got != connector.Failed {
+		t.Errorf("own_access = %s", got)
+	}
+	sim.PageSize, sim.Roles = 1, 3
+	sim.Permissions = append([]string{}, usefulPermissions...)
+	checks := c.Check(context.Background(), target)
+	i := slices.IndexFunc(checks, func(c connector.Check) bool { return c.ID == "own_access" })
+	if !strings.Contains(checks[i].Detail, "3 Entra role assignment") {
+		t.Errorf("detail: %s", checks[i].Detail)
 	}
 }
 

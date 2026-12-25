@@ -46,7 +46,34 @@ func (e *graphError) Error() string {
 var (
 	aadCode = regexp.MustCompile(`AADSTS\d{4,7}`)
 	oDataID = regexp.MustCompile(`^[A-Za-z0-9_.]{1,100}$`)
+	// objectID is the form of a directory object's ID. One is placed in a
+	// request address, so nothing else may pass.
+	objectID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 )
+
+// maxPages bounds one listing, so that an endless chain of next-page links ends.
+const maxPages = 1000
+
+// list reads every page of a Graph collection. A next-page link is checked like
+// any other address before the token is sent to it.
+func list[T any](ctx context.Context, g *graph, address string) ([]T, error) {
+	var all []T
+	for pages := 0; address != ""; pages++ {
+		if pages == maxPages {
+			return nil, errors.New("Microsoft Graph sent more pages than expected")
+		}
+		var page struct {
+			Value []T    `json:"value"`
+			Next  string `json:"@odata.nextLink"`
+		}
+		if err := g.get(ctx, address, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Value...)
+		address = page.Next
+	}
+	return all, nil
+}
 
 // graph makes read-only calls. It has no method that can change anything.
 type graph struct {

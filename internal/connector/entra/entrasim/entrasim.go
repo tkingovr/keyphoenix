@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,13 +30,19 @@ const (
 	AccessToken = "CANARY-access-token"
 )
 
-const graphID = "9f000000-0000-4000-8000-000000000001"
+const (
+	graphID = "9f000000-0000-4000-8000-000000000001"
+	// ObjectID is the service principal's own ID in the imitation tenant.
+	ObjectID = "9f000000-0000-4000-8000-000000000002"
+)
 
 // Sim is one imitation tenant. It is an http.RoundTripper.
 type Sim struct {
 	TenantID, ClientID string
 	Permissions        []string // application permissions granted to ClientID
 	Premium            bool     // has Entra ID P1 or P2
+	Roles              int      // Entra role assignments held by ClientID
+	PageSize           int      // lists longer than this are sent in pages; 0 means one page
 	Certificate        *x509.Certificate
 
 	mu       sync.Mutex
@@ -169,7 +176,16 @@ func (s *Sim) graph(r *http.Request) (int, any) {
 		if q.Get("$top") == "1" && len(items) > 1 {
 			items = items[:1]
 		}
-		return 200, obj{"value": pick(items, q.Get("$select"))}
+		skip, _ := strconv.Atoi(q.Get("$skiptoken"))
+		items = items[min(skip, len(items)):]
+		out := obj{}
+		if s.PageSize > 0 && len(items) > s.PageSize {
+			items = items[:s.PageSize]
+			q.Set("$skiptoken", strconv.Itoa(skip+s.PageSize))
+			out["@odata.nextLink"] = "https://graph.microsoft.com" + r.URL.Path + "?" + q.Encode()
+		}
+		out["value"] = pick(items, q.Get("$select"))
+		return 200, out
 	}
 	apps := s.can("Application.Read.All", "Application.ReadWrite.All", "Directory.Read.All")
 	self := "(appId='" + s.ClientID + "')"
@@ -205,6 +221,23 @@ func (s *Sim) graph(r *http.Request) (int, any) {
 			roles = append(roles, obj{"id": roleID(p), "value": p})
 		}
 		return 200, obj{"id": graphID, "appRoles": roles}
+	case "/v1.0/servicePrincipals" + self:
+		if !apps {
+			return denied()
+		}
+		return 200, obj{"id": ObjectID, "appId": s.ClientID}
+	case "/v1.0/roleManagement/directory/roleAssignments":
+		if !s.can("RoleManagement.Read.Directory") {
+			return denied()
+		}
+		if r.URL.Query().Get("$filter") != "principalId eq '"+ObjectID+"'" {
+			return graphErr(400, "Request_UnsupportedQuery")
+		}
+		var out []obj
+		for i := range s.Roles {
+			out = append(out, obj{"id": fmt.Sprint("r", i), "principalId": ObjectID, "roleDefinitionId": "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3", "directoryScopeId": "/"})
+		}
+		return list(out...)
 	case "/v1.0/users":
 		if !s.can("User.Read.All", "Directory.Read.All") {
 			return denied()
