@@ -231,7 +231,7 @@ func (s *Server) addCertificate(r *request) (any, error) {
 }
 
 func (s *Server) activateCertificate(r *request) (any, error) {
-	if _, err := s.Connections.ActivateCertificate(r.Context(), r.principal, r.PathValue("id")); err != nil {
+	if err := s.Connections.ActivateCertificate(r.Context(), r.principal, r.PathValue("id")); err != nil {
 		return nil, err
 	}
 	return s.getConnection(r)

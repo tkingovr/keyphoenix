@@ -1,6 +1,6 @@
 # Install and operate
 
-Keyphoenix is one container beside PostgreSQL 15 or later. Start with the [README](../README.md); this page covers the rest.
+Keyphoenix is two containers from one image, a server and a worker, beside PostgreSQL 15 or later. Start with the [README](../README.md); this page covers the rest.
 
 ## Settings
 
@@ -9,8 +9,9 @@ A name ending in `_FILE` reads the value from a file. Use files for secrets: env
 | Variable | Meaning | Default |
 |---|---|---|
 | `KEYPHOENIX_DATABASE_URL`, or `_FILE` | PostgreSQL address of the login that serves. It must not own the tables | required |
-| `KEYPHOENIX_MIGRATION_DATABASE_URL`, or `_FILE` | PostgreSQL address of the login that owns the tables. Only `keyphoenix migrate` and `rotate-master-key` read it. Do not give it to the server | required for those two commands |
+| `KEYPHOENIX_MIGRATION_DATABASE_URL`, or `_FILE` | PostgreSQL address of the login that owns the tables. Only `keyphoenix migrate`, `rotate-master-key` and `rotate-worker-key` read it. Do not give it to the server or the worker | required for those commands |
 | `KEYPHOENIX_MASTER_KEY`, or `_FILE` | 32 random bytes in base64. Create with `keyphoenix genkey` | required |
+| `KEYPHOENIX_WORKER_KEY`, or `_FILE` | Another key of the same form. Opens the keys that sign in to Entra. Give it to `keyphoenix worker` and `keyphoenix migrate` only: the server refuses to start with it | required for those commands |
 | `KEYPHOENIX_SETUP_TOKEN`, or `_FILE` | Needed once, to create the first administrator. At least 20 characters | setup is off |
 | `KEYPHOENIX_PUBLIC_URL` | Address people type. Must be `https://` unless it is localhost | `http://localhost:8080` |
 | `KEYPHOENIX_LISTEN` | Address and port to listen on | `:8080` |
@@ -33,7 +34,7 @@ Keyphoenix connects only to `login.microsoftonline.com` and `graph.microsoft.com
 
 ## Back up
 
-- **The master key.** Without it, the stored connection keys cannot be read and the server refuses to start. Keep it apart from database backups: together they contain everything.
+- **The master key and the worker key.** Without the first, nothing starts. Without the second, the stored connection keys cannot be read. Keep them apart from database backups: together they contain everything.
 - **The database.**
 - **The checkpoint file.** Copy it somewhere that Keyphoenix's administrators cannot change.
 - **The audit public key.** Run `docker compose exec keyphoenix /keyphoenix audit-key` once and keep the answer with the checkpoints. It is not secret.
@@ -58,12 +59,12 @@ keyphoenix verify-audit --public-key 'the public_key value from audit-key'
 
 This sets only `KEYPHOENIX_DATABASE_URL` and `KEYPHOENIX_CHECKPOINT_FILE`. It proves that the entries up to each checkpoint are the ones that were signed then. It cannot vouch for entries after the last checkpoint, and reports `entries_authenticated: false` to say so. Use the public key you recorded at installation, not one read from the database later.
 
-## Replace the master key
+## Replace the master key or the worker key
 
 Do this on a schedule you choose, and at once if the key may have been seen.
 
 ```sh
-docker compose stop keyphoenix
+docker compose stop keyphoenix worker
 docker compose run --rm --no-deps -T keyphoenix genkey > secrets/new_master_key
 chmod 644 secrets/new_master_key
 docker compose run --rm --no-deps -T \
@@ -74,15 +75,19 @@ mv secrets/new_master_key secrets/master_key
 docker compose up --detach --wait
 ```
 
-Stored connection keys and the audit log stay valid, because the master key only wraps the keys that protect them. Back up the new key, then destroy the old one. Database backups made before the change still need the old key.
+For the worker key, do the same with `worker` in place of `master` and `WORKER` in place of `MASTER`. Only the worker has to stop.
 
-If someone may have had the master key **and** a copy of the database, they have the wrapped keys too. Then also create a new certificate for each connection, and treat audit entries that no outside checkpoint covers as unproven.
+Stored connection keys and the audit log stay valid, because these keys only wrap the keys that protect them. Back up the new key, then destroy the old one. Database backups made before the change still need the old key.
+
+If someone may have had one of these keys **and** a copy of the database, they have the keys it wraps too. After the worker key, also create a new certificate for each connection. After the master key, treat audit entries that no outside checkpoint covers as unproven.
 
 ## Upgrade
 
 Back up, then `git pull && docker compose up --build --detach --wait`. The `migrate` service updates the database and stops, then the server starts. A failed update leaves the old structure in place, and the server does not start on a database that is not up to date.
 
-Without Compose, run `keyphoenix migrate` with `KEYPHOENIX_MIGRATION_DATABASE_URL` and the master key before you start the new server.
+Without Compose, run `keyphoenix migrate` with `KEYPHOENIX_MIGRATION_DATABASE_URL` and both keys, then start `keyphoenix serve` and `keyphoenix worker`.
+
+**From a version without the worker:** run `scripts/init-secrets.sh` once before the upgrade. It adds `secrets/worker_key` and changes nothing else. The upgrade then puts the stored connection keys out of the master key's reach. A database backup from before, together with the master key, still opens them, so destroy such backups or create new certificates for the connections.
 
 ## Database rights
 
@@ -90,8 +95,8 @@ Keyphoenix uses two logins, so that a flaw in the server cannot be turned agains
 
 | Login | Used by | Rights |
 |---|---|---|
-| `keyphoenix_owner` | `keyphoenix migrate` and `rotate-master-key` only | Owns the tables |
-| `keyphoenix` | The server | Those of the role `keyphoenix_app`: it cannot change the structure, cross tenants, or edit or delete audit entries |
+| `keyphoenix_owner` | `keyphoenix migrate` and the two `rotate` commands only | Owns the tables |
+| `keyphoenix` | The server and the worker | Those of the role `keyphoenix_app`: it cannot change the structure, cross tenants, or edit or delete audit entries |
 
 The server refuses to start with a login that is a superuser, owns the tables, can create roles or objects, or can bypass row-level security. The Compose file creates both logins and never gives the owner's to the server. On your own PostgreSQL server, run this as its administrator:
 

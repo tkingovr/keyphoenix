@@ -40,6 +40,9 @@ export function Scans({ path, onFinished }: { path: string; onFinished: () => Pr
       <Problem>{error || start.error}</Problem>
       {data && !scan && <p>Not scanned yet.</p>}
       {scan && <Result scan={scan} />}
+      {scan?.status === 'queued' && Date.now() - Date.parse(scan.requested_at) > 30_000 && (
+        <p>This is taking unusually long to start. Other scans may be ahead of it, or the Keyphoenix worker is not running.</p>
+      )}
       {canScan && data && (
         <button className="primary" disabled={start.busy || active} onClick={() => void start.run(async () => { await api('POST', `${path}/scans`); await reload() })}>
           {active ? 'Scanning…' : 'Scan now'}

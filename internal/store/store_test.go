@@ -24,20 +24,29 @@ func TestMigrateTwiceAndWrongKey(t *testing.T) {
 		t.Fatalf("an empty database opened: %v", err)
 	}
 	for range 2 {
-		if err := store.Migrate(ctx, url, storetest.MasterKey); err != nil {
+		if err := store.Migrate(ctx, url, storetest.MasterKey, storetest.WorkerKey); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := store.Migrate(ctx, url, secretbox.NewKey()); !errors.Is(err, secretbox.ErrMasterKey) {
+	if err := store.Migrate(ctx, url, secretbox.NewKey(), storetest.WorkerKey); !errors.Is(err, secretbox.ErrMasterKey) {
 		t.Fatalf("migrated with another master key: %v", err)
+	}
+	if err := store.Migrate(ctx, url, storetest.MasterKey, secretbox.NewKey()); !errors.Is(err, secretbox.ErrWorkerKey) {
+		t.Fatalf("migrated with another worker key: %v", err)
+	}
+	if err := store.Migrate(ctx, url, storetest.MasterKey, storetest.MasterKey); err == nil {
+		t.Fatal("the master key was accepted as the worker key")
 	}
 	db, err := store.Open(ctx, storetest.ServingURL(t, url))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Keyring(ctx, secretbox.NewKey(), secretbox.ConnectionKeys); !errors.Is(err, secretbox.ErrMasterKey) {
+	if _, err := db.Keyring(ctx, secretbox.NewKey(), secretbox.AuditChain); !errors.Is(err, secretbox.ErrMasterKey) {
 		t.Fatalf("data keys opened with another master key: %v", err)
+	}
+	if _, err := db.Keyring(ctx, storetest.MasterKey, secretbox.ConnectionKeys); !errors.Is(err, secretbox.ErrWorkerKey) {
+		t.Fatalf("the web server's key opens the connection keys: %v", err)
 	}
 	var keys int
 	if err := storetest.Admin(t, storetest.Open(t)).QueryRow(ctx, `SELECT count(*) FROM data_keys`).Scan(&keys); err != nil || keys != len(secretbox.Purposes) {
@@ -49,7 +58,7 @@ func TestMigrateTwiceAndWrongKey(t *testing.T) {
 // protections, so the server refuses to start with one that could.
 func TestOwnerCannotServe(t *testing.T) {
 	url := storetest.URL(t)
-	if err := store.Migrate(ctx, url, storetest.MasterKey); err != nil {
+	if err := store.Migrate(ctx, url, storetest.MasterKey, storetest.WorkerKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Open(ctx, url); !errors.Is(err, store.ErrLogin) {
@@ -57,11 +66,35 @@ func TestOwnerCannotServe(t *testing.T) {
 	}
 }
 
-// Replacing the master key must leave every data key, and so everything they
+// Before there was a worker key, the master key wrapped the connection keys.
+// Upgrading must keep them and take them out of the master key's reach.
+func TestUpgradeToWorkerKey(t *testing.T) {
+	db := storetest.Open(t)
+	before := storetest.Keyring(t, db, secretbox.ConnectionKeys)
+	wrapped, err := secretbox.WrapKey(storetest.MasterKey, secretbox.ConnectionKeys, before.Current, before.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := storetest.Admin(t, db)
+	if _, err := admin.Exec(ctx, `UPDATE data_keys SET wrapped = $1 WHERE id = $2`, wrapped, before.Current); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(ctx, admin.Config().ConnString(), storetest.MasterKey, storetest.WorkerKey); err != nil {
+		t.Fatal(err)
+	}
+	if after := storetest.Keyring(t, db, secretbox.ConnectionKeys); after.Current != before.Current || !bytes.Equal(after.Key(), before.Key()) {
+		t.Error("the upgrade changed the connection key")
+	}
+	if _, err := db.Keyring(ctx, storetest.MasterKey, secretbox.ConnectionKeys); !errors.Is(err, secretbox.ErrWorkerKey) {
+		t.Errorf("the master key still opens the connection keys: %v", err)
+	}
+}
+
+// Replacing the outside keys must leave every data key, and so everything they
 // protect, as it was.
-func TestRotateMasterKey(t *testing.T) {
+func TestRotateKeys(t *testing.T) {
 	url := storetest.URL(t)
-	if err := store.Migrate(ctx, url, storetest.MasterKey); err != nil {
+	if err := store.Migrate(ctx, url, storetest.MasterKey, storetest.WorkerKey); err != nil {
 		t.Fatal(err)
 	}
 	db, err := store.Open(ctx, storetest.ServingURL(t, url))
@@ -69,30 +102,43 @@ func TestRotateMasterKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	next := secretbox.NewKey()
+	keys := map[string][2][]byte{} // each purpose's old and new outside key
+	nextMaster, nextWorker := secretbox.NewKey(), secretbox.NewKey()
+	for _, purpose := range secretbox.MasterPurposes {
+		keys[purpose] = [2][]byte{storetest.MasterKey, nextMaster}
+	}
+	for _, purpose := range secretbox.WorkerPurposes {
+		keys[purpose] = [2][]byte{storetest.WorkerKey, nextWorker}
+	}
 	before := map[string]*secretbox.Keyring{}
-	for _, purpose := range secretbox.Purposes {
-		if before[purpose], err = db.Keyring(ctx, storetest.MasterKey, purpose); err != nil {
+	for purpose, k := range keys {
+		if before[purpose], err = db.Keyring(ctx, k[0], purpose); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.RotateMasterKey(ctx, url, secretbox.NewKey(), next); !errors.Is(err, secretbox.ErrMasterKey) {
-		t.Fatalf("rotated without the current key: %v", err)
+	if _, err := store.RotateMasterKey(ctx, url, secretbox.NewKey(), nextMaster); !errors.Is(err, secretbox.ErrMasterKey) {
+		t.Fatalf("rotated without the current master key: %v", err)
 	}
-	if n, err := store.RotateMasterKey(ctx, url, storetest.MasterKey, next); err != nil || n != len(secretbox.Purposes) {
+	if _, err := store.RotateWorkerKey(ctx, url, storetest.MasterKey, nextWorker); !errors.Is(err, secretbox.ErrWorkerKey) {
+		t.Fatalf("rotated without the current worker key: %v", err)
+	}
+	if n, err := store.RotateMasterKey(ctx, url, storetest.MasterKey, nextMaster); err != nil || n != len(secretbox.MasterPurposes) {
 		t.Fatal(n, err)
 	}
-	for _, purpose := range secretbox.Purposes {
-		after, err := db.Keyring(ctx, next, purpose)
+	if n, err := store.RotateWorkerKey(ctx, url, storetest.WorkerKey, nextWorker); err != nil || n != len(secretbox.WorkerPurposes) {
+		t.Fatal(n, err)
+	}
+	for purpose, k := range keys {
+		after, err := db.Keyring(ctx, k[1], purpose)
 		if err != nil || after.Current != before[purpose].Current || !bytes.Equal(after.Key(), before[purpose].Key()) {
 			t.Errorf("%s changed: %v", purpose, err)
 		}
-		if _, err := db.Keyring(ctx, storetest.MasterKey, purpose); !errors.Is(err, secretbox.ErrMasterKey) {
-			t.Errorf("the old master key still opens %s: %v", purpose, err)
+		if _, err := db.Keyring(ctx, k[0], purpose); err == nil {
+			t.Errorf("the old key still opens %s", purpose)
 		}
 	}
-	if err := store.Migrate(ctx, url, next); err != nil {
-		t.Errorf("migrate with the new key: %v", err)
+	if err := store.Migrate(ctx, url, nextMaster, nextWorker); err != nil {
+		t.Errorf("migrate with the new keys: %v", err)
 	}
 }
 
@@ -203,7 +249,7 @@ func TestOrdinaryDatabaseUsers(t *testing.T) {
 		}
 	}()
 	u.User = url.UserPassword(name, "x")
-	if err := store.Migrate(ctx, u.String(), storetest.MasterKey); err != nil {
+	if err := store.Migrate(ctx, u.String(), storetest.MasterKey, storetest.WorkerKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Open(ctx, u.String()); !errors.Is(err, store.ErrLogin) {

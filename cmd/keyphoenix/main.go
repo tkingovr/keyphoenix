@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,10 +33,12 @@ import (
 
 const usage = `Usage: keyphoenix [command]
 
-  serve               run the server (default)
+  serve               run the web server (default)
+  worker              run scans and connection tests; needs the worker key
   migrate             bring the database up to date; needs the login that owns the tables
-  genkey              print a new master key
-  rotate-master-key   replace the master key; stop the server first
+  genkey              print a new master key or worker key
+  rotate-master-key   replace the master key; stop the server and the worker first
+  rotate-worker-key   replace the worker key; stop the worker first
   audit-key           print the public key that checks audit checkpoints
   verify-audit        check the audit log against its checkpoints
                       with --public-key KEY: check without the master key
@@ -54,12 +57,16 @@ func main() {
 	switch command {
 	case "serve":
 		err = serve(ctx)
+	case "worker":
+		err = work(ctx)
 	case "migrate":
 		err = migrate(ctx)
 	case "genkey":
 		fmt.Println(base64.StdEncoding.EncodeToString(secretbox.NewKey()))
 	case "rotate-master-key":
-		err = rotateMasterKey(ctx)
+		err = rotate(ctx, "MASTER", store.RotateMasterKey)
+	case "rotate-worker-key":
+		err = rotate(ctx, "WORKER", store.RotateWorkerKey)
 	case "audit-key":
 		err = auditKey(ctx)
 	case "verify-audit":
@@ -78,10 +85,9 @@ func main() {
 
 // app is what every command that reads the database with the master key needs.
 type app struct {
-	cfg  config.Config
-	db   *store.DB
-	log  *audit.Log
-	keys *secretbox.Keyring // encrypts connection keys
+	cfg config.Config
+	db  *store.DB
+	log *audit.Log
 }
 
 func open(ctx context.Context) (*app, error) {
@@ -94,15 +100,14 @@ func open(ctx context.Context) (*app, error) {
 		return nil, err
 	}
 	a := &app{cfg: cfg, db: db}
-	var rings [3]*secretbox.Keyring
-	for i, purpose := range []string{secretbox.ConnectionKeys, secretbox.AuditChain, secretbox.AuditCheckpoints} {
+	var rings [2]*secretbox.Keyring
+	for i, purpose := range []string{secretbox.AuditChain, secretbox.AuditCheckpoints} {
 		if rings[i], err = db.Keyring(ctx, cfg.MasterKey, purpose); err != nil {
 			db.Close()
 			return nil, err
 		}
 	}
-	a.keys = rings[0]
-	if a.log, err = audit.New(db, rings[1], rings[2]); err != nil {
+	if a.log, err = audit.New(db, rings[0], rings[1]); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -118,33 +123,37 @@ func migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := store.Migrate(ctx, url, key); err != nil {
+	workerKey, err := config.Key(os.Getenv, "KEYPHOENIX_WORKER_KEY")
+	if err != nil {
+		return err
+	}
+	if err := store.Migrate(ctx, url, key, workerKey); err != nil {
 		return err
 	}
 	slog.Info("the database is up to date")
 	return nil
 }
 
-// rotateMasterKey wraps the data keys with KEYPHOENIX_NEW_MASTER_KEY. The
-// values they protect, and the audit chain, are untouched.
-func rotateMasterKey(ctx context.Context) error {
+// rotate wraps data keys with KEYPHOENIX_NEW_MASTER_KEY or
+// KEYPHOENIX_NEW_WORKER_KEY. What the data keys protect is untouched.
+func rotate(ctx context.Context, name string, replace func(ctx context.Context, url string, from, to []byte) (int, error)) error {
 	url, err := config.MigrationDatabaseURL(os.Getenv)
 	if err != nil {
 		return err
 	}
-	from, err := config.Key(os.Getenv, "KEYPHOENIX_MASTER_KEY")
+	from, err := config.Key(os.Getenv, "KEYPHOENIX_"+name+"_KEY")
 	if err != nil {
 		return err
 	}
-	to, err := config.Key(os.Getenv, "KEYPHOENIX_NEW_MASTER_KEY")
+	to, err := config.Key(os.Getenv, "KEYPHOENIX_NEW_"+name+"_KEY")
 	if err != nil {
 		return err
 	}
-	n, err := store.RotateMasterKey(ctx, url, from, to)
+	n, err := replace(ctx, url, from, to)
 	if err != nil {
 		return err
 	}
-	slog.Info("master key replaced; start the server with the new key and destroy the old one once it runs", "data_keys", n)
+	slog.Info("key replaced; start Keyphoenix with the new key and destroy the old one once it runs", "data_keys", n)
 	return nil
 }
 
@@ -158,21 +167,57 @@ func auditKey(ctx context.Context) error {
 	return json.NewEncoder(os.Stdout).Encode(map[string]string{"algorithm": "Ed25519", "key_id": id, "public_key": key})
 }
 
+func registry() (*connector.Registry, error) {
+	return connector.NewRegistry(entra.New(), demo.Connector{})
+}
+
+// work runs everything that signs in to providers. It listens on no port, and
+// is the only long-running process with the key that opens connection keys.
+func work(ctx context.Context) error {
+	key, err := config.Key(os.Getenv, "KEYPHOENIX_WORKER_KEY")
+	if err != nil {
+		return err
+	}
+	a, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer a.db.Close()
+	keys, err := a.db.Keyring(ctx, key, secretbox.ConnectionKeys)
+	if err != nil {
+		return err
+	}
+	registry, err := registry()
+	if err != nil {
+		return err
+	}
+	connections, err := connection.NewWorker(a.db, a.log, keys, registry)
+	if err != nil {
+		return err
+	}
+	slog.Info("worker ready")
+	var wg sync.WaitGroup
+	wg.Go(func() { connections.Run(ctx) })
+	wg.Go(func() { scan.NewRunner(a.db, a.log, registry, connections).Run(ctx) })
+	wg.Wait() // running work is recorded as stopped before the database closes
+	return nil
+}
+
 func serve(ctx context.Context) error {
+	if err := config.RefuseWorkerKey(os.Getenv); err != nil {
+		return err
+	}
 	a, err := open(ctx)
 	if err != nil {
 		return err
 	}
 	cfg, db, log := a.cfg, a.db, a.log
 	defer db.Close()
-	registry, err := connector.NewRegistry(entra.New(), demo.Connector{})
+	registry, err := registry()
 	if err != nil {
 		return err
 	}
-	connections, err := connection.New(db, log, a.keys, registry)
-	if err != nil {
-		return err
-	}
+	connections := connection.New(db, log, registry)
 	accounts := auth.New(db, log, cfg.SetupToken)
 	if needs, err := accounts.NeedsSetup(ctx); err != nil {
 		return err
@@ -186,18 +231,10 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := context.WithCancel(ctx)
 	go maintain(ctx, db, log, accounts, checkpoints, cfg.CheckpointInterval)
-	scans := make(chan struct{})
-	go func() {
-		defer close(scans)
-		scan.NewRunner(db, log, registry, connections).Run(ctx)
-	}()
-	// Running scans are recorded as stopped before the database closes.
-	defer func() { stop(); <-scans }()
 
 	srv := &http.Server{Addr: cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: connection.CheckTimeout + 30*time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10}
+		WriteTimeout: connection.AskTimeout + 10*time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10}
 	failed := make(chan error, 1)
 	go func() {
 		if cfg.TLSCertFile != "" {

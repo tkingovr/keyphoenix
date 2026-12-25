@@ -66,13 +66,22 @@ jobs:
         run: |
           test "$(docker compose exec -T db psql -U postgres -Atc "SELECT bool_or(rolsuper OR rolbypassrls OR rolcreaterole) FROM pg_roles WHERE rolname IN ('keyphoenix', 'keyphoenix_owner')")" = f
           test "$(docker compose exec -T db psql -U postgres -d keyphoenix -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND pg_has_role('keyphoenix', relowner, 'MEMBER')")" = 0
-      - name: The master key can be replaced
+      - name: Only the worker has the worker key, and nothing can connect to it
         run: |
-          docker compose stop keyphoenix
-          docker compose run --rm --no-deps -T keyphoenix genkey > secrets/new_master_key
-          chmod 644 secrets/new_master_key
-          docker compose run --rm --no-deps -T -v "$PWD/secrets/new_master_key:/run/secrets/new_master_key:ro" -e KEYPHOENIX_NEW_MASTER_KEY_FILE=/run/secrets/new_master_key migrate rotate-master-key
-          mv secrets/new_master_key secrets/master_key
+          docker compose exec -T worker /keyphoenix genkey > /dev/null # it is running
+          test "$(docker inspect -f '{{.RestartCount}}' "$(docker compose ps -q worker)")" = 0
+          docker inspect "$(docker compose ps -q worker)" | grep -q worker_key
+          ! docker inspect "$(docker compose ps -q keyphoenix)" | grep -q worker_key
+          test -z "$(docker port "$(docker compose ps -q worker)")"
+      - name: Both keys can be replaced
+        run: |
+          docker compose stop keyphoenix worker
+          for name in master worker; do
+            docker compose run --rm --no-deps -T keyphoenix genkey > secrets/new_key
+            chmod 644 secrets/new_key
+            docker compose run --rm --no-deps -T -v "$PWD/secrets/new_key:/run/secrets/new_key:ro" -e "KEYPHOENIX_NEW_$(echo $name | tr a-z A-Z)_KEY_FILE=/run/secrets/new_key" migrate "rotate-$name-key"
+            mv secrets/new_key "secrets/${name}_key"
+          done
           docker compose up --detach --wait --wait-timeout 120
           docker compose exec -T keyphoenix /keyphoenix verify-audit
       - name: Known vulnerabilities in the container image

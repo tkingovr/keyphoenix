@@ -10,7 +10,7 @@ Open-source, self-hosted lifecycle management for application credentials. The f
 | Read-only connection to Entra, with a test of every call Keyphoenix will need | Expiry alerts |
 | Demonstration connector with made-up data | Pages to search and export the inventory |
 | Scans that fill the inventory and notice changes | Dependencies, renewal and verification |
-| Tamper-evident audit log | Optional AI assistant, reports |
+| Tamper-evident audit log; provider keys kept out of the web server | Optional AI assistant, reports |
 
 The Entra connection follows Microsoft's documentation and is tested against a simulator. **It has not been proven against a real tenant.** [docs/entra-graph-calls.md](docs/entra-graph-calls.md) tracks this call by call.
 

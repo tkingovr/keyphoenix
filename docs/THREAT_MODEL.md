@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Version | 0.6, 2026-12-25 |
+| Version | 0.7, 2026-12-25 |
 | Covers | First release: application, connector framework, Microsoft Entra and demonstration connectors, workflow engine, credential operations, AI assistant |
 | Method | STRIDE per component, cross-referenced to OWASP guidance |
-| Status | Design-stage. Stage 1 controls were checked against [draft PR 2](https://github.com/tkingovr/keyphoenix/pull/2) at commit `b98c662`, and updated after a second review on 2026-12-25; see [Stage 1 check](#stage-1-check). Later stages are design only. [Section 8](#8-design-proposals-awaiting-a-decision) holds proposals that are not decided. A control counts only when its test passes |
+| Status | Design-stage. Stage 1 controls were checked against [draft PR 2](https://github.com/tkingovr/keyphoenix/pull/2) at commit `b98c662`, and updated after a second review on 2026-12-25; see [Stage 1 check](#stage-1-check). Later stages are design only. [Section 8](#8-design-proposals) holds proposals and says which are decided. A control counts only when its test passes |
 
 ## 1. Summary
 
@@ -282,7 +282,7 @@ Code review and Go test run against commit `b98c662` of PR 2, on simulated Entra
 | K12 | Partly | Checkpoints are signed, and anything else is refused (`TestCheckpointsMustBeSigned`). They still go to a file and the log on the same host, so the operator must copy them elsewhere (S6). The signing key is stored wrapped by the master key, so whoever holds the master key and the database can still sign (R4) |
 | K13 | Partly | Graph answers are decoded into named fields only. Text from a provider that looks like a secret is redacted before it is stored (`TestHostileText`). Marker tests with Graph responses need Entra discovery |
 | K14 | Partly | `TestSecretsAreRedacted` covers nested values and Entra-style secrets in audit details. Free-text fields do not yet warn about secrets, and other secret formats can pass (R9) |
-| K15 | Met | `TestSealOpen`, `TestOlderDataKeysStillOpen`, `TestWrapKey`, `TestMigrateTwiceAndWrongKey`, `TestRotateMasterKey`. CI replaces the master key in a running installation. Replacing a data key itself is not built; the stored format allows it |
+| K15 | Met | The worker key alone wraps the keys that sign in to providers (`TestUpgradeToWorkerKey`). `TestSealOpen`, `TestOlderDataKeysStillOpen`, `TestWrapKey`, `TestMigrateTwiceAndWrongKey`, `TestRotateKeys`. CI replaces both outside keys in a running installation. Replacing a data key itself is not built; the stored format allows it |
 | K16 | Partly | Go, npm, container image and committed-secret checks run in CI. Base images are pinned by digest. A bill of materials and signed releases come with the first release |
 | K17 | Met | Scans go through the same check. `TestRegistryRefusesWriteCapabilities`, `TestDiscoverHoldsConnectorToDeclaration` |
 | K18 | Met | No write interface, credential or call exists. `TestDemonstrationNeverMixesWithRealData` |
@@ -303,15 +303,15 @@ Microsoft Graph has no permission that means "renew credentials only", so this i
 | `Application.ReadWrite.OwnedBy` | Full management of every application the write identity owns, not only credentials | Acceptable fallback. Add ownership one application at a time |
 | `Application.ReadWrite.All` | Every application in the tenant, and through them any privilege they hold | Do not recommend. If chosen, require an explicit acknowledgement in setup |
 
-A fifth option, which gives Keyphoenix no write access of its own, is proposed in [section 8](#8-design-proposals-awaiting-a-decision).
+A fifth option, which gives Keyphoenix no write access of its own, is proposed in [section 8](#8-design-proposals).
 
 Even the narrow options allow impersonation of the applications they cover. Highly privileged applications should stay in guided mode (K22).
 
 K22 stops Keyphoenix from misusing the access. It does **not** stop a thief who takes the key and calls Graph directly. Only a narrower grant, key protection (K15, K30) and Entra-side monitoring limit that.
 
-## 8. Design proposals awaiting a decision
+## 8. Design proposals
 
-A second review on 2026-12-25 proposed three changes to the plan for later stages. None is built or proven, and the project owner has not decided on them. They are recorded here so that stage 2 and 3 work does not close them off by accident.
+A second review on 2026-12-25 proposed three changes to the plan for later stages. P3 was approved and built the same day. P1 and P2 are neither built nor proven, and the project owner has not decided on them. They are recorded here so that later work does not close them off by accident.
 
 ### P1. Hold no standing write access
 
@@ -335,15 +335,18 @@ If approvers hold passkeys, an approval can be a passkey signature whose challen
 - **This decides K1.** Choose passkeys as the second factor for local accounts, not one-time codes, or this design is closed off. Passkeys also resist phishing.
 - **Limit.** A passkey signs what the server sends and does not show the plan on the device. A web server that is compromised at the moment of approval can show one plan and ask for a signature on another. Passkey registrations must go through the audit log, and the part that runs changes should learn new keys only from an entry that an existing approver signed.
 
-### P3. Keep the Entra key away from the network
+### P3. Keep the Entra key away from the network (built)
 
-One process parses requests from the network and also unwraps the key that signs in to Entra. A flaw in request handling reaches both.
+One process used to parse requests from the network and also unwrap the key that signs in to Entra, so a flaw in request handling could reach both.
 
-Build the stage 2 scan runner as a second process from the same program, with no listening port, and let only that process unwrap the connection keys. The web process then holds the inventory and nothing that can sign in to Microsoft. Test connection becomes a job for the worker. Each process would need its own wrapping key, which the data key design allows.
+`keyphoenix worker` is now a second process from the same program, with no listening port. A worker key that only it has wraps the connection keys. It creates certificates, tests connections and runs scans, taking its work from the database. The server refuses to start if it is given that key.
 
-This adds one service to the Compose file. It is cheap while little depends on one process, and a rewrite once discovery, alerts and workflows assume it.
-
-The scan runner now takes its work from the database and shares nothing else with the web server, so it can move. Until this is decided it runs inside the server, which still unwraps the connection keys.
+| | |
+|---|---|
+| Gain | Someone who breaks into the server gets the inventory and can queue tests and scans, but cannot sign in to Microsoft |
+| Cost | One more service and one more key to back up |
+| Limits | Both processes share a database login and the audit keys, so whoever controls the server can still write false audit entries that no outside checkpoint covers (R4). Someone who controls the host has both keys (R2). `keyphoenix migrate` needs both keys, and runs only during installation and upgrades |
+| Proof | `TestWorker`, `TestUpgradeToWorkerKey`, `TestRotateKeys`, and CI checks which container has the key |
 
 ## 9. Residual risks
 
@@ -401,7 +404,7 @@ Review this document at the end of each stage, and before merging any change tha
 
 Open items that could change the model:
 
-- Decide on the three proposals in section 8, and prove P1 in a test tenant.
+- Decide on proposals P1 and P2 in section 8, and prove P1 in a test tenant.
 - Prove the scoped custom role in section 7 in a test tenant.
 - Choose the default checkpoint destination.
 - Confirm how a legal request to erase personal data is met when names appear in the audit chain. Storing directory ids instead of names in entries would help.
