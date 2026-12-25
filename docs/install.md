@@ -28,6 +28,10 @@ Behind a proxy, also set `KEYPHOENIX_TRUSTED_PROXIES`. Without it, everyone shar
 
 If PostgreSQL runs on another computer, require TLS with `sslmode=verify-full` in the database address.
 
+## Health
+
+`keyphoenix healthcheck` asks a running server on the same machine. `keyphoenix healthcheck worker`, run with the worker's settings, checks that the database answers and the keys match it. The Compose file runs both.
+
 ## Outgoing connections
 
 Keyphoenix connects only to `login.microsoftonline.com` and `graph.microsoft.com`, on port 443. It ignores proxy settings, because a proxy would hide the final address from its safety check. A network that allows outgoing traffic only through a proxy is not supported yet. Neither are Microsoft's national clouds.

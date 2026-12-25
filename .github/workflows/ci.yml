@@ -71,7 +71,7 @@ jobs:
           docker compose exec -T worker /keyphoenix genkey > /dev/null # it is running
           test "$(docker inspect -f '{{.RestartCount}}' "$(docker compose ps -q worker)")" = 0
           docker inspect "$(docker compose ps -q worker)" | grep -q worker_key
-          ! docker inspect "$(docker compose ps -q keyphoenix)" | grep -q worker_key
+          if docker inspect "$(docker compose ps -q keyphoenix)" | grep worker_key; then exit 1; fi
           test -z "$(docker port "$(docker compose ps -q worker)")"
       - name: Both keys can be replaced
         run: |
