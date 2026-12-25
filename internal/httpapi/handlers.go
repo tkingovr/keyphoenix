@@ -102,13 +102,14 @@ func (s *Server) listTokens(r *request) (any, error) {
 
 func (s *Server) createToken(r *request) (any, error) {
 	in, err := decode[struct {
-		Name string `json:"name"`
-		Days int    `json:"days"`
+		Name        string   `json:"name"`
+		Days        int      `json:"days"`
+		Permissions []string `json:"permissions"`
 	}](r)
 	if err != nil {
 		return nil, err
 	}
-	t, value, err := s.Auth.CreateToken(r.Context(), r.principal, in.Name, in.Days)
+	t, value, err := s.Auth.CreateToken(r.Context(), r.principal, in.Name, in.Days, in.Permissions)
 	return map[string]any{"token": t, "value": value}, err
 }
 
@@ -242,6 +243,11 @@ func (s *Server) verifyAudit(r *request) (any, error) {
 		return nil, err
 	}
 	return s.Log.Verify(r.Context(), r.principal.Tenant, checkpoints)
+}
+
+func (s *Server) auditKey(*request) (any, error) {
+	id, key := s.Log.PublicKey()
+	return map[string]string{"algorithm": "Ed25519", "key_id": id, "public_key": key}, nil
 }
 
 func (s *Server) checkpoint(r *request) (any, error) {

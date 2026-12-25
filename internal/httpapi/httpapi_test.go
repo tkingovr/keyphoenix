@@ -152,9 +152,11 @@ func (e *env) user(admin *person, role string) *person {
 	return e.signIn(role + "1")
 }
 
-func (p *person) script() *person {
+// script returns a caller with a new API token of p. Without permissions, the
+// token can only view.
+func (p *person) script(permissions ...string) *person {
 	p.env.t.Helper()
-	out := p.must("POST", "/account/tokens", m{"name": "script", "days": 30})
+	out := p.must("POST", "/account/tokens", m{"name": "script", "days": 30, "permissions": permissions})
 	return &person{env: p.env, http: http.DefaultClient, token: out["value"].(string)}
 }
 
@@ -188,7 +190,8 @@ func TestAccessRules(t *testing.T) {
 	e := start(t)
 	e.server.visitors = newLimiter(1e6, 1e6) // this test sends more than a visitor may
 	admin := e.setup()
-	callers := map[string]*person{"nobody": e.visitor(), "admin": admin, "admin token": admin.script()}
+	callers := map[string]*person{"nobody": e.visitor(), "admin": admin, "admin view token": admin.script(),
+		"admin token": admin.script("connections.test", "audit.read", "changes.request")}
 	for _, role := range []string{"viewer", "operator", "approver"} {
 		callers[role] = e.user(admin, role)
 	}
@@ -199,6 +202,9 @@ func TestAccessRules(t *testing.T) {
 		role, token := strings.CutSuffix(who, " token")
 		if token && (a.person || a.perm == auth.ManageUsers || a.perm == auth.ManageConnections || a.perm == auth.ApproveChanges) {
 			return false
+		}
+		if role, view := strings.CutSuffix(role, " view"); view {
+			return slices.Contains(auth.Roles[role], a.perm) && a.perm == auth.View
 		}
 		return slices.Contains(auth.Roles[role], a.perm)
 	}
@@ -221,6 +227,71 @@ func TestAccessRules(t *testing.T) {
 	events := fmt.Sprint(admin.must("GET", "/audit/events?limit=500", nil))
 	if !strings.Contains(events, "access.denied") {
 		t.Error("refused requests are missing from the audit log")
+	}
+}
+
+// A token does what it was given at creation and nothing else: not more than
+// its owner, and nothing that needs a person.
+func TestTokenScopes(t *testing.T) {
+	e := start(t)
+	admin := e.setup()
+	operator := e.user(admin, "operator")
+	for name, c := range map[string]struct {
+		who         *person
+		permissions []string
+		status      int
+	}{
+		"needs a person":      {admin, []string{"changes.approve"}, 422},
+		"needs a person too":  {admin, []string{"users.manage"}, 422},
+		"more than the owner": {operator, []string{"audit.read"}, 422},
+		"unknown":             {admin, []string{"everything"}, 422},
+		"within the role":     {operator, []string{"connections.test", "connections.test"}, 200},
+	} {
+		if status, _ := c.who.call("POST", "/account/tokens", m{"name": "t", "days": 1, "permissions": c.permissions}); status != c.status {
+			t.Errorf("%s: %d", name, status)
+		}
+	}
+	view := admin.script()
+	if got := fmt.Sprint(view.must("GET", "/session", nil)["permissions"]); got != "[view]" {
+		t.Errorf("a token without permissions has %s", got)
+	}
+	if status, body := view.call("GET", "/audit/events", nil); status != 403 || body["error"].(m)["code"] != "token_scope" {
+		t.Errorf("view-only token read the audit log: %d %v", status, body)
+	}
+	audit := admin.script("audit.read")
+	audit.must("GET", "/audit/events", nil)
+	if status, body := audit.call("GET", "/users", nil); status != 403 || body["error"].(m)["code"] != "person_required" {
+		t.Errorf("token listed people: %d %v", status, body)
+	}
+	listed := fmt.Sprint(admin.must("GET", "/account/tokens", nil))
+	if !strings.Contains(listed, "[view audit.read]") {
+		t.Errorf("the list does not show what a token may do: %s", listed)
+	}
+	if got := fmt.Sprint(admin.must("GET", "/audit/key", nil)["algorithm"]); got != "Ed25519" {
+		t.Errorf("audit key: %s", got)
+	}
+}
+
+// Strangers cause failed sign-ins, so they must not be able to fill the audit
+// log or hold its lock at will.
+func TestFailedSignInsDoNotFloodTheAuditLog(t *testing.T) {
+	e := start(t)
+	admin := e.setup()
+	e.server.signIns = newLimiter(1e6, 1e6)
+	for range auth.MaxFailureEntries + 20 {
+		if status, _ := e.visitor().call("POST", "/session", m{"username": "nobody", "password": "wrong wrong wrong"}); status != 401 {
+			t.Fatalf("status %d", status)
+		}
+	}
+	events := admin.must("GET", "/audit/events?limit=500", nil)["events"].([]any)
+	failed := 0
+	for _, ev := range events {
+		if ev.(m)["action"] == "sign_in.failed" {
+			failed++
+		}
+	}
+	if failed != auth.MaxFailureEntries {
+		t.Errorf("%d failed sign-ins have their own entry, want %d", failed, auth.MaxFailureEntries)
 	}
 }
 
@@ -396,7 +467,7 @@ func TestEntraConnectionFromStartToFinish(t *testing.T) {
 		t.Errorf("the replaced private key was not erased (%v)", err)
 	}
 
-	script := admin.script()
+	script := admin.script("connections.test", "audit.read")
 	script.must("POST", path+"/checks", nil)
 	if status, _ := e.visitor().call("POST", "/session", m{"username": "CANARY-typed-in-wrong-box", "password": "CANARY-password"}); status != 401 {
 		t.Error("wrong sign-in accepted")

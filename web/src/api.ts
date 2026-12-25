@@ -1,7 +1,7 @@
 export type Role = 'viewer' | 'operator' | 'approver' | 'admin'
 export type User = { id: string; username: string; display_name: string; role: Role; disabled: boolean; created_at: string }
 export type Session = { user: User; permissions: string[] }
-export type Token = { id: string; name: string; created_at: string; expires_at: string; last_used_at: string | null }
+export type Token = { id: string; name: string; permissions: string[]; created_at: string; expires_at: string; last_used_at: string | null }
 export type Field = { key: string; label: string; help: string; format: 'guid' | 'boolean'; required: boolean; fixed: boolean }
 export type Connector = { id: string; name: string; description: string; demonstration: boolean; uses_certificate: boolean; fields: Field[] }
 export type Certificate = { id: string; state: 'active' | 'pending'; thumbprint: string; not_before: string; not_after: string }

@@ -85,6 +85,13 @@ export function People() {
   )
 }
 
+/** What a token can be given besides viewing, in the words of the page. */
+const tokenPermissions: Record<string, string> = {
+  'connections.test': 'test connections',
+  'audit.read': 'read the audit log',
+  'changes.request': 'request changes',
+}
+
 export function Account({ session }: { session: Session }) {
   const { data, error, reload } = useLoad<{ tokens: Token[] }>('/account/tokens')
   const [value, setValue] = useState('')
@@ -116,7 +123,7 @@ export function Account({ session }: { session: Session }) {
       </section>
       <section>
         <h2>API tokens</h2>
-        <p className="lead">Scripts use a token to call the <a href="/api/v1/openapi.yaml">Keyphoenix API</a> with your role. A token cannot approve changes or manage connections and people.</p>
+        <p className="lead">Scripts use a token to call the <a href="/api/v1/openapi.yaml">Keyphoenix API</a>. A token can view, plus what you choose when you create it. It can never approve changes or manage connections and people.</p>
         <Problem>{error}</Problem>
         {value && (
           <div className="secret" role="status">
@@ -135,6 +142,7 @@ export function Account({ session }: { session: Session }) {
             {data.tokens.map((t) => (
               <li key={t.id}>
                 <strong>{t.name}</strong>
+                <span>{t.permissions.length > 1 ? `Can view and ${t.permissions.filter((p) => p !== 'view').map((p) => tokenPermissions[p] ?? p).join(', ')}` : 'Can only view'}</span>
                 <span>{Date.parse(t.expires_at) < Date.now() ? 'Expired' : 'Expires'} {date(t.expires_at)}</span>
                 <span className="when">{t.last_used_at ? `Last used ${date(t.last_used_at)}` : 'Never used'}</span>
                 <button onClick={() => setRevoking(t)}>Revoke</button>
@@ -143,7 +151,8 @@ export function Account({ session }: { session: Session }) {
           </ul>
         )}
         <Form submit="Create token" busyLabel="Creating…" onSubmit={async (v, form) => {
-          const out = await api<{ value: string }>('POST', '/account/tokens', { name: v.name, days: Number(v.days) })
+          const permissions = Object.keys(tokenPermissions).filter((p) => v['may:' + p] === 'true')
+          const out = await api<{ value: string }>('POST', '/account/tokens', { name: v.name, days: Number(v.days), permissions })
           form.reset()
           setValue(out.value)
           await reload()
@@ -152,6 +161,17 @@ export function Account({ session }: { session: Session }) {
             <Input label="What is it for?" name="name" required maxLength={100} />
             <Input label="Valid for (days)" name="days" type="number" min={1} max={365} defaultValue={90} required />
           </div>
+          {Object.keys(tokenPermissions).some((p) => session.permissions.includes(p)) && (
+            <fieldset className="field">
+              <legend>Besides viewing, the token may</legend>
+              {Object.entries(tokenPermissions).filter(([p]) => session.permissions.includes(p)).map(([p, label]) => (
+                <div className="check" key={p}>
+                  <label><input type="checkbox" name={'may:' + p} value="true" /> {label}</label>
+                </div>
+              ))}
+              <p className="help">Choose only what the script needs. A token with nothing chosen can only view.</p>
+            </fieldset>
+          )}
         </Form>
         <Confirm open={!!revoking} title={`Revoke ${revoking?.name ?? ''}?`} action="Revoke token" busyLabel="Revoking…" onClose={() => setRevoking(undefined)}
           onConfirm={async () => { await api('DELETE', `/account/tokens/${revoking?.id}`); setRevoking(undefined); await reload() }}>

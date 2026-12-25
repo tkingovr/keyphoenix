@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -45,6 +46,9 @@ var Roles = map[string][]Permission{
 // personOnly lists what an API token may never do, whatever its owner's role:
 // these decisions need a signed-in person.
 var personOnly = []Permission{ManageUsers, ManageConnections, ApproveChanges}
+
+// PersonOnly reports whether a permission can never be given to an API token.
+func PersonOnly(perm Permission) bool { return slices.Contains(personOnly, perm) }
 
 // Session lifetimes.
 const (
@@ -92,7 +96,9 @@ type Principal struct {
 	User   User
 	// TokenID is set when a script signed in with an API token.
 	TokenID, TokenName string
-	secretHash         []byte
+	// tokenScope is what the token was given when it was created.
+	tokenScope []Permission
+	secretHash []byte
 }
 
 // Can reports whether the principal has a permission.
@@ -100,10 +106,12 @@ func (p *Principal) Can(perm Permission) bool {
 	return slices.Contains(p.Permissions(), perm)
 }
 
-// Permissions lists everything the principal may do.
+// Permissions lists everything the principal may do. A person has their
+// role's permissions. A token has those it was given, as far as its owner's
+// role still includes them, and never one that needs a person.
 func (p *Principal) Permissions() []Permission {
 	return slices.DeleteFunc(slices.Clone(Roles[p.User.Role]), func(perm Permission) bool {
-		return p.TokenID != "" && slices.Contains(personOnly, perm)
+		return p.TokenID != "" && (PersonOnly(perm) || !slices.Contains(p.tokenScope, perm))
 	})
 }
 
@@ -117,11 +125,12 @@ func (p *Principal) Actor() audit.Actor {
 
 // Token is an API token without its value.
 type Token struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	CreatedAt  time.Time  `json:"created_at"`
-	ExpiresAt  time.Time  `json:"expires_at"`
-	LastUsedAt *time.Time `json:"last_used_at"`
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	Permissions []Permission `json:"permissions"`
+	CreatedAt   time.Time    `json:"created_at"`
+	ExpiresAt   time.Time    `json:"expires_at"`
+	LastUsedAt  *time.Time   `json:"last_used_at"`
 }
 
 // Service manages users, sessions and tokens.
@@ -130,6 +139,37 @@ type Service struct {
 	log        *audit.Log
 	setupToken string
 	now        func() time.Time
+	failures   failureLog
+}
+
+// MaxFailureEntries is how many failed sign-ins a minute get an audit entry
+// of their own. Strangers cause these entries, and each one extends the chain
+// under the lock that orders all audited actions. Beyond the limit, failures
+// are counted and the next entry reports how many were left out.
+const MaxFailureEntries = 30
+
+type failureLog struct {
+	mu      sync.Mutex
+	window  time.Time
+	written int
+	skipped int
+}
+
+// record reports whether this failure gets its own entry, and how many
+// earlier ones did not.
+func (f *failureLog) record(now time.Time) (write bool, skipped int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if now.Sub(f.window) >= time.Minute {
+		f.window, f.written = now, 0
+	}
+	if f.written >= MaxFailureEntries {
+		f.skipped++
+		return false, 0
+	}
+	f.written++
+	skipped, f.skipped = f.skipped, 0
+	return true, skipped
 }
 
 // New returns a Service. An empty setupToken turns first-run setup off.
@@ -257,8 +297,13 @@ func (s *Service) SignIn(ctx context.Context, username, password, ip string) (st
 		} else {
 			e.Details["username"] = u.Username
 		}
-		if err := s.log.Write(ctx, tenant, e); err != nil {
-			return "", err
+		if write, skipped := s.failures.record(s.now()); write {
+			if skipped > 0 {
+				e.Details["earlier_failures_not_listed"] = skipped
+			}
+			if err := s.log.Write(ctx, tenant, e); err != nil {
+				return "", err
+			}
 		}
 		return "", ErrCredentials
 	}
@@ -450,10 +495,32 @@ func (s *Service) UpdateUser(ctx context.Context, p *Principal, id string, c Use
 
 const tokenPrefix = "kpx_"
 
-// CreateToken makes an API token with the principal's own role, minus what
-// needs a person. The value is returned once and not stored.
-func (s *Service) CreateToken(ctx context.Context, p *Principal, name string, days int) (t Token, value string, err error) {
+// tokenScope checks the permissions asked for a new token. A token can always
+// view, and can otherwise do only what was asked: nothing its owner cannot do,
+// and nothing that needs a person.
+func tokenScope(p *Principal, asked []string) ([]Permission, error) {
+	scope := []Permission{View}
+	for _, a := range asked {
+		perm := Permission(a)
+		switch {
+		case PersonOnly(perm) && slices.Contains(Roles[p.User.Role], perm):
+			return nil, &InputError{"An API token can never have the permission " + a + ". It needs a signed-in person."}
+		case !slices.Contains(Roles[p.User.Role], perm):
+			return nil, &InputError{"Your role does not include every permission you chose."}
+		case !slices.Contains(scope, perm):
+			scope = append(scope, perm)
+		}
+	}
+	return scope, nil
+}
+
+// CreateToken makes an API token limited to the permissions asked for; with
+// none, it can only view. The value is returned once and not stored.
+func (s *Service) CreateToken(ctx context.Context, p *Principal, name string, days int, permissions []string) (t Token, value string, err error) {
 	if t.Name, err = CleanName(name); err != nil {
+		return t, "", err
+	}
+	if t.Permissions, err = tokenScope(p, permissions); err != nil {
 		return t, "", err
 	}
 	if days < 1 || days > MaxTokenDays {
@@ -462,14 +529,14 @@ func (s *Service) CreateToken(ctx context.Context, p *Principal, name string, da
 	value = newSecret(tokenPrefix, p.Tenant)
 	err = s.db.InTenant(ctx, p.Tenant, func(tx pgx.Tx) error {
 		now := s.now()
-		err := tx.QueryRow(ctx, `INSERT INTO api_tokens (user_id, name, token_hash, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)
-			RETURNING id::text, created_at, expires_at`, p.User.ID, t.Name, hash(strings.TrimPrefix(value, tokenPrefix)), now, now.AddDate(0, 0, days)).
+		err := tx.QueryRow(ctx, `INSERT INTO api_tokens (user_id, name, token_hash, created_at, expires_at, permissions) VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id::text, created_at, expires_at`, p.User.ID, t.Name, hash(strings.TrimPrefix(value, tokenPrefix)), now, now.AddDate(0, 0, days), t.Permissions).
 			Scan(&t.ID, &t.CreatedAt, &t.ExpiresAt)
 		if err != nil {
 			return err
 		}
 		return s.log.Append(ctx, tx, audit.Event{Category: "user", Action: "api_token.created", Outcome: audit.Success,
-			Actor: p.Actor(), TargetType: "api_token", TargetID: t.ID, Details: map[string]any{"name": t.Name, "expires_at": t.ExpiresAt}})
+			Actor: p.Actor(), TargetType: "api_token", TargetID: t.ID, Details: map[string]any{"name": t.Name, "expires_at": t.ExpiresAt, "permissions": t.Permissions}})
 	})
 	return t, value, err
 }
@@ -477,12 +544,12 @@ func (s *Service) CreateToken(ctx context.Context, p *Principal, name string, da
 // Tokens lists the principal's own API tokens.
 func (s *Service) Tokens(ctx context.Context, p *Principal) (tokens []Token, err error) {
 	err = s.db.InTenant(ctx, p.Tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id::text, name, created_at, expires_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at`, p.User.ID)
+		rows, err := tx.Query(ctx, `SELECT id::text, name, permissions, created_at, expires_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at`, p.User.ID)
 		if err != nil {
 			return err
 		}
 		tokens, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (t Token, err error) {
-			return t, row.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.ExpiresAt, &t.LastUsedAt)
+			return t, row.Scan(&t.ID, &t.Name, &t.Permissions, &t.CreatedAt, &t.ExpiresAt, &t.LastUsedAt)
 		})
 		return err
 	})
@@ -513,9 +580,9 @@ func (s *Service) Token(ctx context.Context, value string) (*Principal, error) {
 	}
 	p := &Principal{Tenant: tenant}
 	err := s.db.InTenant(ctx, tenant, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `WITH t AS (UPDATE api_tokens SET last_used_at = $2 WHERE token_hash = $1 AND expires_at > $2 RETURNING id, name, user_id)
-			SELECT `+userColumns+`, t.id::text, t.name FROM t JOIN users u ON u.id = t.user_id WHERE NOT u.disabled`,
-			hash(value), s.now()).Scan(append(p.User.fields(), &p.TokenID, &p.TokenName)...)
+		return tx.QueryRow(ctx, `WITH t AS (UPDATE api_tokens SET last_used_at = $2 WHERE token_hash = $1 AND expires_at > $2 RETURNING id, name, user_id, permissions)
+			SELECT `+userColumns+`, t.id::text, t.name, t.permissions FROM t JOIN users u ON u.id = t.user_id WHERE NOT u.disabled`,
+			hash(value), s.now()).Scan(append(p.User.fields(), &p.TokenID, &p.TokenName, &p.tokenScope)...)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

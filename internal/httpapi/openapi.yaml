@@ -94,7 +94,9 @@ paths:
     post:
       summary: Create an API token
       description: >-
-        The value is returned once and is not stored.
+        The value is returned once and is not stored. The token can do only
+        what `permissions` lists, and can always view. It never has more than
+        your role, and never a permission that needs a signed-in person.
       x-permission: "view, person"
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TokenRequest'}}}}
       responses:
@@ -240,6 +242,7 @@ paths:
       summary: Check the audit log for tampering
       description: >-
         Recomputes the whole chain and compares it with the saved checkpoints.
+        A checkpoint that this installation's key did not sign counts as tampering.
       x-permission: "audit.read"
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AuditReport'}}}}
@@ -249,9 +252,20 @@ paths:
       summary: Read the current audit checkpoint
       description: >-
         Keep a copy outside Keyphoenix. It exposes entries removed later.
+        It is signed, so it can be checked with the public key alone.
       x-permission: "audit.read"
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Checkpoint'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /audit/key:
+    get:
+      summary: Read the public key that checks audit checkpoints
+      description: >-
+        Record it outside Keyphoenix when you install. Someone who controls the
+        database could otherwise present their own key.
+      x-permission: "audit.read"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AuditKey'}}}}
         default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
@@ -334,6 +348,7 @@ components:
       properties:
         id: {type: string}
         name: {type: string}
+        permissions: {type: array, items: {type: string}}
         created_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time}
         last_used_at: {type: [string, "null"], format: date-time}
@@ -347,6 +362,10 @@ components:
       properties:
         name: {type: string}
         days: {type: integer, minimum: 1, maximum: 365}
+        permissions:
+          type: array
+          description: Leave it out for a token that can only view.
+          items: {type: string, enum: [view, connections.test, audit.read, changes.request]}
     NewToken:
       type: object
       properties:
@@ -459,6 +478,7 @@ components:
         intact: {type: boolean}
         events: {type: integer}
         checkpoints_checked: {type: integer, description: "0 means that removal of the newest entries could not be ruled out."}
+        entries_authenticated: {type: boolean, description: "False when the check ran without the master key, so that only checkpoints vouch for the entries."}
         problem: {type: string}
         problem_seq: {type: integer}
     Checkpoint:
@@ -468,3 +488,16 @@ components:
         seq: {type: integer}
         hash: {type: string}
         at: {type: string, format: date-time}
+        key_id: {type: string}
+        signature:
+          type: string
+          description: >-
+            Ed25519, in base64, over the text "keyphoenix audit checkpoint v1",
+            tenant, seq, hash, at (RFC 3339, UTC, whole seconds) and key_id,
+            each followed by a line feed.
+    AuditKey:
+      type: object
+      properties:
+        algorithm: {type: string, enum: [Ed25519]}
+        key_id: {type: string}
+        public_key: {type: string, description: 32 bytes in base64.}

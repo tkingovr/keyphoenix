@@ -86,6 +86,7 @@ var routes = []route{
 	{"GET", "/audit/events", access{perm: auth.ReadAudit}, (*Server).listEvents},
 	{"GET", "/audit/verification", access{perm: auth.ReadAudit}, (*Server).verifyAudit},
 	{"GET", "/audit/checkpoint", access{perm: auth.ReadAudit}, (*Server).checkpoint},
+	{"GET", "/audit/key", access{perm: auth.ReadAudit}, (*Server).auditKey},
 }
 
 const (
@@ -115,6 +116,7 @@ var (
 	errSignIn  = &apiError{401, "sign_in_required", "Sign in to continue."}
 	errDenied  = &apiError{403, "not_allowed", "Your role does not allow this."}
 	errPerson  = &apiError{403, "person_required", "This needs a signed-in person. An API token cannot do it."}
+	errScope   = &apiError{403, "token_scope", "This API token was not given this permission. Create a token that has it."}
 	errTooMany = &apiError{429, "too_many_requests", "Too many requests. Wait a minute and try again."}
 	errNoRoute = &apiError{404, "not_found", "There is no such API address."}
 )
@@ -244,7 +246,10 @@ func (s *Server) authorize(rt route, r *request) error {
 	}
 	if !r.principal.Can(rt.access.perm) {
 		if r.principal.TokenID != "" && (&auth.Principal{User: r.principal.User}).Can(rt.access.perm) {
-			return s.denied(rt, r, errPerson)
+			if auth.PersonOnly(rt.access.perm) {
+				return s.denied(rt, r, errPerson)
+			}
+			return s.denied(rt, r, errScope)
 		}
 		return s.denied(rt, r, errDenied)
 	}
