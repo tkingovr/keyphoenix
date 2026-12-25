@@ -194,6 +194,19 @@ func (s *Server) checkConnection(r *request) (any, error) {
 	return s.Connections.Check(r.Context(), r.principal, r.PathValue("id"))
 }
 
+func (s *Server) requestScan(r *request) (any, error) {
+	return s.Scans.Request(r.Context(), r.principal.Tenant, r.principal.Actor(), r.PathValue("id"))
+}
+
+func (s *Server) listScans(r *request) (any, error) {
+	limit, err := queryInt(r, "limit", 20, 1, 100)
+	if err != nil {
+		return nil, err
+	}
+	scans, err := s.Scans.List(r.Context(), r.principal.Tenant, r.PathValue("id"), int(limit))
+	return map[string]any{"scans": scans}, err
+}
+
 func (s *Server) downloadCertificate(r *request) (any, error) {
 	c, err := s.Connections.Get(r.Context(), r.principal, r.PathValue("id"))
 	if err != nil {

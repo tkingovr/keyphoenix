@@ -24,6 +24,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/connector/demo"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra"
 	"github.com/tkingovr/keyphoenix/internal/httpapi"
+	"github.com/tkingovr/keyphoenix/internal/scan"
 	"github.com/tkingovr/keyphoenix/internal/secretbox"
 	"github.com/tkingovr/keyphoenix/internal/store"
 	"github.com/tkingovr/keyphoenix/web"
@@ -179,13 +180,21 @@ func serve(ctx context.Context) error {
 		slog.Warn("nobody can sign in yet: set KEYPHOENIX_SETUP_TOKEN and restart to create the first administrator")
 	}
 	checkpoints := checkpointFile(cfg.CheckpointFile)
-	handler, err := (&httpapi.Server{DB: db, Auth: accounts, Connections: connections, Registry: registry, Log: log,
+	handler, err := (&httpapi.Server{DB: db, Auth: accounts, Connections: connections, Scans: scan.New(db, log, registry), Registry: registry, Log: log,
 		Checkpoints: checkpoints.read, Pages: web.Pages(), SecureCookies: cfg.SecureCookies(),
 		PublicOrigin: cfg.PublicURL.Scheme + "://" + cfg.PublicURL.Host, TrustedProxies: cfg.TrustedProxies}).Handler()
 	if err != nil {
 		return err
 	}
+	ctx, stop := context.WithCancel(ctx)
 	go maintain(ctx, db, log, accounts, checkpoints, cfg.CheckpointInterval)
+	scans := make(chan struct{})
+	go func() {
+		defer close(scans)
+		scan.NewRunner(db, log, registry, connections).Run(ctx)
+	}()
+	// Running scans are recorded as stopped before the database closes.
+	defer func() { stop(); <-scans }()
 
 	srv := &http.Server{Addr: cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: connection.CheckTimeout + 30*time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10}

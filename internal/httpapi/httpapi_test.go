@@ -31,6 +31,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/connector/demo"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra/entrasim"
+	"github.com/tkingovr/keyphoenix/internal/scan"
 	"github.com/tkingovr/keyphoenix/internal/secretbox"
 	"github.com/tkingovr/keyphoenix/internal/store/storetest"
 )
@@ -49,6 +50,7 @@ type env struct {
 	admin  *pgxpool.Pool // the database, without restrictions
 	log    *audit.Log
 	server *Server
+	runner *scan.Runner
 }
 
 // person is a browser or a script.
@@ -74,7 +76,8 @@ func start(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{DB: db, Auth: auth.New(db, log, setupToken), Connections: connections, Registry: registry, Log: log,
+	runner := scan.NewRunner(db, log, registry, connections)
+	s := &Server{Scans: scan.New(db, log, registry), DB: db, Auth: auth.New(db, log, setupToken), Connections: connections, Registry: registry, Log: log,
 		Checkpoints: func() ([]audit.Checkpoint, error) { return nil, nil }, PublicOrigin: "https://kp.example",
 		Pages: fstest.MapFS{"index.html": {Data: []byte("<title>Keyphoenix</title>")}}}
 	h, err := s.Handler()
@@ -83,7 +86,7 @@ func start(t *testing.T) *env {
 	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &env{t: t, url: srv.URL, sim: sim, admin: storetest.Admin(t, db), log: log, server: s}
+	return &env{t: t, url: srv.URL, sim: sim, admin: storetest.Admin(t, db), log: log, server: s, runner: runner}
 }
 
 func (e *env) visitor() *person {
@@ -191,7 +194,7 @@ func TestAccessRules(t *testing.T) {
 	e.server.visitors = newLimiter(1e6, 1e6) // this test sends more than a visitor may
 	admin := e.setup()
 	callers := map[string]*person{"nobody": e.visitor(), "admin": admin, "admin view token": admin.script(),
-		"admin token": admin.script("connections.test", "audit.read", "changes.request")}
+		"admin token": admin.script("connections.test", "scans.run", "audit.read", "changes.request")}
 	for _, role := range []string{"viewer", "operator", "approver"} {
 		callers[role] = e.user(admin, role)
 	}
@@ -544,6 +547,35 @@ func TestDemonstrationNeverMixesWithRealData(t *testing.T) {
 	admin.must("POST", "/connections", real)
 	if status, _ := admin.call("POST", "/connections", made); status != 422 {
 		t.Errorf("demonstration beside a real connection: %d", status)
+	}
+}
+
+func TestScanThroughTheAPI(t *testing.T) {
+	e := start(t)
+	admin := e.setup()
+	path := "/connections/" + admin.must("POST", "/connections", m{"connector": "demo", "name": "Demo"})["id"].(string)
+	operator := e.user(admin, "operator").script("scans.run")
+	if queued := operator.must("POST", path+"/scans", nil); queued["status"] != "queued" {
+		t.Errorf("a new scan is %v", queued["status"])
+	}
+	if status, _ := admin.call("POST", path+"/scans", nil); status != 409 {
+		t.Errorf("a second scan beside a waiting one: %d", status)
+	}
+	if ran, err := e.runner.RunNext(context.Background()); err != nil || !ran {
+		t.Fatal(ran, err)
+	}
+	last := admin.must("GET", path+"/scans?limit=1", nil)["scans"].([]any)[0].(m)
+	if last["status"] != "completed" || last["counts"].(m)["credentials"] != 6.0 {
+		t.Errorf("scan: %v", last)
+	}
+	if status, _ := admin.call("GET", fill("/connections/{id}/scans"), nil); status != 404 {
+		t.Errorf("scans of an unknown connection: %d", status)
+	}
+	admin.must("DELETE", path, nil)
+
+	path = "/connections/" + admin.must("POST", "/connections", m{"connector": "entra", "name": "Real", "config": m{"tenant_id": tenantID, "client_id": clientID}})["id"].(string)
+	if status, _ := admin.call("POST", path+"/scans", nil); status != 422 {
+		t.Errorf("scan with a connector that cannot discover: %d", status)
 	}
 }
 
