@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
@@ -31,6 +32,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/connector/demo"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra/entrasim"
+	"github.com/tkingovr/keyphoenix/internal/inventory"
 	"github.com/tkingovr/keyphoenix/internal/scan"
 	"github.com/tkingovr/keyphoenix/internal/secretbox"
 	"github.com/tkingovr/keyphoenix/internal/store/storetest"
@@ -80,6 +82,7 @@ func start(t *testing.T) *env {
 	s := &Server{Scans: scan.New(db, log, registry), DB: db, Auth: auth.New(db, log, setupToken), Connections: connections, Registry: registry, Log: log,
 		Checkpoints: func() ([]audit.Checkpoint, error) { return nil, nil }, PublicOrigin: "https://kp.example",
 		Pages: fstest.MapFS{"index.html": {Data: []byte("<title>Keyphoenix</title>")}}}
+	s.Inventory = inventory.New(db, log, registry)
 	h, err := s.Handler()
 	if err != nil {
 		t.Fatal(err)
@@ -576,6 +579,57 @@ func TestScanThroughTheAPI(t *testing.T) {
 	path = "/connections/" + admin.must("POST", "/connections", m{"connector": "entra", "name": "Real", "config": m{"tenant_id": tenantID, "client_id": clientID}})["id"].(string)
 	if status, _ := admin.call("POST", path+"/scans", nil); status != 422 {
 		t.Errorf("scan with a connector that cannot discover: %d", status)
+	}
+}
+
+func TestInventoryThroughTheAPI(t *testing.T) {
+	e := start(t)
+	admin := e.setup()
+	path := "/connections/" + admin.must("POST", "/connections", m{"connector": "demo", "name": "Demo"})["id"].(string)
+	admin.must("POST", path+"/scans", nil)
+	if ran, err := e.runner.RunNext(context.Background()); err != nil || !ran {
+		t.Fatal(ran, err)
+	}
+	viewer := e.user(admin, "viewer")
+	page := viewer.must("GET", "/credentials?limit=2&offset=1&sort=application", nil)
+	list := page["credentials"].([]any)
+	if len(list) != 2 || page["total"] != 6.0 {
+		t.Fatalf("page: %v", page)
+	}
+	id := list[0].(m)["id"].(string)
+	if got := viewer.must("GET", "/credentials/"+id, nil); got["id"] != id || got["siblings"] == nil {
+		t.Errorf("one record: %v", got)
+	}
+	if status, _ := viewer.call("GET", fill("/credentials/{id}"), nil); status != 404 {
+		t.Errorf("an unknown credential: %d", status)
+	}
+	for _, query := range []string{"?limit=0", "?limit=201", "?offset=-1", "?knd=certificate", "?kind=password", "?sort=id;drop", "?q=%00", "?kind=certificate&kind=certificate",
+		"/export", "/export?format=xlsx", "/export?format=csv&limit=1"} {
+		if status, _ := viewer.call("GET", "/credentials"+query, nil); status != 422 {
+			t.Errorf("GET /credentials%s: %d", query, status)
+		}
+	}
+
+	resp, err := viewer.http.Get(e.url + apiPrefix + "/credentials/export?format=csv&kind=client_secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || strings.Count(string(body), "\r\n") != 4 || !strings.Contains(resp.Header.Get("Content-Disposition"), ".csv") ||
+		resp.Header.Get("Content-Type") != "text/csv; charset=utf-8" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("export: %d %v\n%s", resp.StatusCode, resp.Header, body)
+	}
+	if events := fmt.Sprint(admin.must("GET", "/audit/events?limit=5", nil)); !strings.Contains(events, "inventory.exported") {
+		t.Error("the export is missing from the audit log")
+	}
+	limited := false
+	for range 7 {
+		status, _ := viewer.call("GET", "/credentials/export?format=json", nil)
+		limited = limited || status == 429
+	}
+	if !limited {
+		t.Error("exports are not limited")
 	}
 }
 
