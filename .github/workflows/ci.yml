@@ -1,0 +1,93 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * *" # finds newly published vulnerabilities
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        # The runner's own pg_dump is version 16. The container job uses 17.
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env: {POSTGRES_PASSWORD: test}
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+    env:
+      KEYPHOENIX_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Known vulnerabilities in Go code
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: 22}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - name: Known vulnerabilities in web packages
+        run: npm audit
+        working-directory: web
+      - name: Licenses of everything that ships
+        run: scripts/notices.sh
+  container:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Install as the guide describes
+        run: |
+          scripts/init-secrets.sh
+          docker compose up --build --detach --wait --wait-timeout 180
+          curl --fail --silent http://localhost:8080/api/v1/setup
+          docker compose exec -T keyphoenix /keyphoenix verify-audit
+      - name: The audit log can be checked without the master key
+        run: |
+          key=$(docker compose exec -T keyphoenix /keyphoenix audit-key | sed 's/.*"public_key":"\([^"]*\)".*/\1/')
+          docker compose exec -T -e KEYPHOENIX_MASTER_KEY_FILE= keyphoenix /keyphoenix verify-audit --public-key "$key"
+      - name: Keyphoenix serves as a database user that owns nothing
+        run: |
+          test "$(docker compose exec -T db psql -U postgres -Atc "SELECT bool_or(rolsuper OR rolbypassrls OR rolcreaterole) FROM pg_roles WHERE rolname IN ('keyphoenix', 'keyphoenix_owner')")" = f
+          test "$(docker compose exec -T db psql -U postgres -d keyphoenix -Atc "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND pg_has_role('keyphoenix', relowner, 'MEMBER')")" = 0
+      - name: The master key can be replaced
+        run: |
+          docker compose stop keyphoenix
+          docker compose run --rm --no-deps -T keyphoenix genkey > secrets/new_master_key
+          chmod 644 secrets/new_master_key
+          docker compose run --rm --no-deps -T -v "$PWD/secrets/new_master_key:/run/secrets/new_master_key:ro" -e KEYPHOENIX_NEW_MASTER_KEY_FILE=/run/secrets/new_master_key migrate rotate-master-key
+          mv secrets/new_master_key secrets/master_key
+          docker compose up --detach --wait --wait-timeout 120
+          docker compose exec -T keyphoenix /keyphoenix verify-audit
+      - name: Known vulnerabilities in the container image
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro
+          anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+          docker:keyphoenix:local --fail-on high --only-fixed
+      - if: failure()
+        run: docker compose logs
+  secrets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - name: Secrets committed by mistake, in every commit
+        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git . --redact --verbose

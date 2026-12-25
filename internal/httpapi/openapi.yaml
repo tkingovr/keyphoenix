@@ -1,0 +1,503 @@
+openapi: 3.1.0
+info:
+  title: Keyphoenix API
+  version: 0.1.0
+  license: {name: Apache-2.0, identifier: Apache-2.0}
+  description: >-
+    Everything the web pages do goes through this API. Each operation names the
+    permission it needs in x-permission. "person" means that an API token is not
+    accepted. This release changes nothing at an identity provider.
+servers:
+  - url: /api/v1
+security:
+  - session: []
+  - token: []
+paths:
+  /health:
+    get:
+      summary: Server health
+      description: >-
+        Whether the server and its database answer.
+      x-permission: "public"
+      security: []
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {type: object}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /openapi.yaml:
+    get:
+      summary: This document
+      x-permission: "public"
+      security: []
+      responses:
+        '200': {description: This document, content: {application/yaml: {schema: {type: string}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /setup:
+    get:
+      summary: First-run state
+      description: >-
+        Whether the first administrator still has to be created.
+      x-permission: "public"
+      security: []
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Setup'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Create the first administrator
+      description: >-
+        Works once, and only with the setup token chosen by whoever installed the server.
+      x-permission: "public"
+      security: []
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SetupRequest'}}}}
+      responses:
+        '204': {description: Done}
+        default: {$ref: '#/components/responses/Error'}
+  /session:
+    post:
+      summary: Sign in
+      description: >-
+        Sets a session cookie. Scripts should use an API token instead.
+      x-permission: "public"
+      security: []
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SignInRequest'}}}}
+      responses:
+        '204': {description: Done}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      summary: Who is signed in
+      x-permission: "view"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Session'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      summary: Sign out
+      x-permission: "view, person"
+      responses:
+        '204': {description: Done}
+        default: {$ref: '#/components/responses/Error'}
+  /account/password:
+    put:
+      summary: Change your own password
+      description: >-
+        Ends your other sessions and deletes your API tokens.
+      x-permission: "view, person"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PasswordRequest'}}}}
+      responses:
+        '204': {description: Done}
+        default: {$ref: '#/components/responses/Error'}
+  /account/tokens:
+    get:
+      summary: List your API tokens
+      x-permission: "view, person"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/TokenList'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Create an API token
+      description: >-
+        The value is returned once and is not stored. The token can do only
+        what `permissions` lists, and can always view. It never has more than
+        your role, and never a permission that needs a signed-in person.
+      x-permission: "view, person"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TokenRequest'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/NewToken'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /account/tokens/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    delete:
+      summary: Revoke an API token
+      x-permission: "view, person"
+      responses:
+        '204': {description: Done}
+        default: {$ref: '#/components/responses/Error'}
+  /users:
+    get:
+      summary: List people
+      x-permission: "users.manage, person"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/UserList'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Add a person
+      x-permission: "users.manage, person"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/UserRequest'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /users/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    patch:
+      summary: Change a person's role, access or password
+      description: >-
+        Ends the person's sessions and deletes their API tokens.
+      x-permission: "users.manage, person"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/UserChange'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /connectors:
+    get:
+      summary: List connectors and what each can do
+      x-permission: "view"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ConnectorList'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /connections:
+    get:
+      summary: List connections
+      x-permission: "view"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ConnectionList'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Add a connection
+      description: >-
+        For a connector that uses a certificate, Keyphoenix also creates one. Demonstration and real connections cannot exist together.
+      x-permission: "connections.manage, person"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewConnection'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Connection'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Read a connection
+      x-permission: "view"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Connection'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      summary: Change a connection
+      x-permission: "connections.manage, person"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ConnectionChange'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Connection'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      summary: Remove a connection
+      description: >-
+        Removes Keyphoenix's key and everything found through the connection. Nothing changes at the provider.
+      x-permission: "connections.manage, person"
+      responses:
+        '204': {description: Done}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/{id}/checks:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Test a connection
+      description: >-
+        Tries every read call the connector relies on. Changes nothing at the provider.
+      x-permission: "connections.test"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CheckRun'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/{id}/certificates:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Create a replacement certificate
+      description: >-
+        The current certificate stays in use until the new one is activated.
+      x-permission: "connections.manage, person"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Connection'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/{id}/certificates/activate:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Switch to the replacement certificate
+      description: >-
+        Signs in with the new certificate first. If that fails, nothing changes.
+      x-permission: "connections.manage, person"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Connection'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/{id}/certificates/{certificate}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: certificate, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Download a public certificate
+      x-permission: "view"
+      responses:
+        '200': {description: The certificate, content: {application/x-pem-file: {schema: {type: string}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /audit/events:
+    get:
+      summary: List audit events, newest first
+      x-permission: "audit.read"
+      parameters:
+        - {name: before, in: query, description: Return events older than this seq., schema: {type: integer, minimum: 1}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/EventList'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /audit/verification:
+    get:
+      summary: Check the audit log for tampering
+      description: >-
+        Recomputes the whole chain and compares it with the saved checkpoints.
+        A checkpoint that this installation's key did not sign counts as tampering.
+      x-permission: "audit.read"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AuditReport'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /audit/checkpoint:
+    get:
+      summary: Read the current audit checkpoint
+      description: >-
+        Keep a copy outside Keyphoenix. It exposes entries removed later.
+        It is signed, so it can be checked with the public key alone.
+      x-permission: "audit.read"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Checkpoint'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /audit/key:
+    get:
+      summary: Read the public key that checks audit checkpoints
+      description: >-
+        Record it outside Keyphoenix when you install. Someone who controls the
+        database could otherwise present their own key.
+      x-permission: "audit.read"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AuditKey'}}}}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    session: {type: apiKey, in: cookie, name: __Host-keyphoenix_session}
+    token: {type: http, scheme: bearer}
+  responses:
+    Error:
+      description: >-
+        What went wrong. The message is written for people. 429 comes with Retry-After.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code: {type: string}
+                  message: {type: string}
+  schemas:
+    Setup:
+      type: object
+      properties:
+        needed: {type: boolean}
+        enabled: {type: boolean, description: False until the operator sets a setup token.}
+    SetupRequest:
+      type: object
+      required: [setup_token, username, display_name, password]
+      properties:
+        setup_token: {type: string}
+        username: {type: string}
+        display_name: {type: string}
+        password: {type: string, format: password, minLength: 12, maxLength: 200}
+    SignInRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string}
+        password: {type: string, format: password}
+    PasswordRequest:
+      type: object
+      required: [current_password, new_password]
+      properties:
+        current_password: {type: string, format: password}
+        new_password: {type: string, format: password, minLength: 12, maxLength: 200}
+    Session:
+      type: object
+      properties:
+        user: {$ref: '#/components/schemas/User'}
+        permissions: {type: array, items: {type: string}}
+    User:
+      type: object
+      properties:
+        id: {type: string}
+        username: {type: string}
+        display_name: {type: string}
+        role: {type: string, enum: [viewer, operator, approver, admin]}
+        disabled: {type: boolean}
+        created_at: {type: string, format: date-time}
+    UserList:
+      type: object
+      properties:
+        users: {type: array, items: {$ref: '#/components/schemas/User'}}
+    UserRequest:
+      type: object
+      required: [username, display_name, role, password]
+      properties:
+        username: {type: string}
+        display_name: {type: string}
+        role: {type: string, enum: [viewer, operator, approver, admin]}
+        password: {type: string, format: password, minLength: 12, maxLength: 200}
+    UserChange:
+      type: object
+      properties:
+        role: {type: string, enum: [viewer, operator, approver, admin]}
+        disabled: {type: boolean}
+        password: {type: string, format: password, minLength: 12, maxLength: 200}
+    Token:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        permissions: {type: array, items: {type: string}}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        last_used_at: {type: [string, "null"], format: date-time}
+    TokenList:
+      type: object
+      properties:
+        tokens: {type: array, items: {$ref: '#/components/schemas/Token'}}
+    TokenRequest:
+      type: object
+      required: [name, days]
+      properties:
+        name: {type: string}
+        days: {type: integer, minimum: 1, maximum: 365}
+        permissions:
+          type: array
+          description: Leave it out for a token that can only view.
+          items: {type: string, enum: [view, connections.test, audit.read, changes.request]}
+    NewToken:
+      type: object
+      properties:
+        token: {$ref: '#/components/schemas/Token'}
+        value: {type: string, description: Send it as a Bearer token in the Authorization header.}
+    Connector:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        description: {type: string}
+        demonstration: {type: boolean, description: Its data is made up.}
+        uses_certificate: {type: boolean}
+        fields: {type: array, items: {$ref: '#/components/schemas/Field'}}
+        capabilities: {type: array, items: {$ref: '#/components/schemas/Capability'}}
+    Field:
+      type: object
+      properties:
+        key: {type: string}
+        label: {type: string}
+        help: {type: string}
+        format: {type: string, enum: [guid, boolean]}
+        fixed: {type: boolean, description: Cannot change once the connection exists.}
+        required: {type: boolean}
+    Capability:
+      type: object
+      properties:
+        kind: {type: string, enum: [client_secret, certificate, saml_signing_certificate]}
+        capability: {type: string, enum: [discovery, metadata, dependencies, create, rotate, revoke, health]}
+        level: {type: string, enum: [supported, partial, guided, unavailable]}
+        reason: {type: string}
+    ConnectorList:
+      type: object
+      properties:
+        connectors: {type: array, items: {$ref: '#/components/schemas/Connector'}}
+    NewConnection:
+      type: object
+      required: [connector, name]
+      properties:
+        connector: {type: string}
+        name: {type: string}
+        config: {type: object, additionalProperties: {type: string}, description: Identifiers only. Never put a secret here.}
+    ConnectionChange:
+      type: object
+      required: [name, config]
+      properties:
+        name: {type: string}
+        config: {type: object, additionalProperties: {type: string}, description: Identifiers only. Never put a secret here.}
+    Certificate:
+      type: object
+      properties:
+        id: {type: string}
+        state: {type: string, enum: [active, pending]}
+        thumbprint: {type: string}
+        not_before: {type: string, format: date-time}
+        not_after: {type: string, format: date-time}
+    Check:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        purpose: {type: string}
+        call: {type: string}
+        permission: {type: string}
+        required: {type: boolean}
+        outcome: {type: string, enum: [passed, missing_permission, license_required, attention, failed, skipped]}
+        detail: {type: string}
+        docs_url: {type: string}
+    CheckRun:
+      type: object
+      properties:
+        ran_at: {type: string, format: date-time}
+        status: {type: string, enum: [connected, limited, failed]}
+        checks: {type: array, items: {$ref: '#/components/schemas/Check'}}
+    Connection:
+      type: object
+      properties:
+        id: {type: string}
+        connector: {type: string}
+        name: {type: string}
+        demonstration: {type: boolean}
+        config: {type: object, additionalProperties: {type: string}, description: Identifiers only. Never put a secret here.}
+        created_at: {type: string, format: date-time}
+        certificates: {type: array, items: {$ref: '#/components/schemas/Certificate'}}
+        last_check: {oneOf: [{$ref: '#/components/schemas/CheckRun'}, {type: 'null'}]}
+    ConnectionList:
+      type: object
+      properties:
+        connections: {type: array, items: {$ref: '#/components/schemas/Connection'}}
+    Event:
+      type: object
+      properties:
+        seq: {type: integer}
+        at: {type: string, format: date-time}
+        category: {type: string}
+        action: {type: string}
+        outcome: {type: string, enum: [success, failure, denied]}
+        actor: {type: object}
+        target_type: {type: string}
+        target_id: {type: string}
+        details: {type: object}
+        hash: {type: string}
+    EventList:
+      type: object
+      properties:
+        events: {type: array, items: {$ref: '#/components/schemas/Event'}}
+    AuditReport:
+      type: object
+      properties:
+        intact: {type: boolean}
+        events: {type: integer}
+        checkpoints_checked: {type: integer, description: "0 means that removal of the newest entries could not be ruled out."}
+        entries_authenticated: {type: boolean, description: "False when the check ran without the master key, so that only checkpoints vouch for the entries."}
+        problem: {type: string}
+        problem_seq: {type: integer}
+    Checkpoint:
+      type: object
+      properties:
+        tenant: {type: string}
+        seq: {type: integer}
+        hash: {type: string}
+        at: {type: string, format: date-time}
+        key_id: {type: string}
+        signature:
+          type: string
+          description: >-
+            Ed25519, in base64, over the text "keyphoenix audit checkpoint v1",
+            tenant, seq, hash, at (RFC 3339, UTC, whole seconds) and key_id,
+            each followed by a line feed.
+    AuditKey:
+      type: object
+      properties:
+        algorithm: {type: string, enum: [Ed25519]}
+        key_id: {type: string}
+        public_key: {type: string, description: 32 bytes in base64.}

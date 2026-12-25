@@ -1,0 +1,68 @@
+# Keyphoenix and its database. See README.md for the two setup commands.
+services:
+  # Brings the database up to date, then stops. It is the only service that
+  # has the login that owns the tables.
+  migrate:
+    build: .
+    image: keyphoenix:local
+    command: [migrate]
+    restart: "no"
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      KEYPHOENIX_MIGRATION_DATABASE_URL_FILE: /run/secrets/migration_database_url
+      KEYPHOENIX_MASTER_KEY_FILE: /run/secrets/master_key
+    secrets: [migration_database_url, master_key]
+    healthcheck: {disable: true}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  keyphoenix:
+    image: keyphoenix:local
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    ports:
+      # Only this computer can connect. To serve others, put an HTTPS proxy in
+      # front and set KEYPHOENIX_PUBLIC_URL; see docs/install.md.
+      - "127.0.0.1:8080:8080"
+    environment:
+      KEYPHOENIX_PUBLIC_URL: ${KEYPHOENIX_PUBLIC_URL:-http://localhost:8080}
+      KEYPHOENIX_TRUSTED_PROXIES: ${KEYPHOENIX_TRUSTED_PROXIES:-}
+      # A login that cannot change the structure of the database.
+      KEYPHOENIX_DATABASE_URL_FILE: /run/secrets/database_url
+      KEYPHOENIX_MASTER_KEY_FILE: /run/secrets/master_key
+      KEYPHOENIX_SETUP_TOKEN_FILE: /run/secrets/setup_token
+      KEYPHOENIX_CHECKPOINT_FILE: /data/audit-checkpoints.jsonl
+    secrets: [database_url, master_key, setup_token]
+    volumes: [checkpoints:/data]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  db:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    restart: unless-stopped
+    environment:
+      # The database's own administrator. Keyphoenix never signs in as this user:
+      # database-init.sh creates two ordinary ones for it.
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_admin_password
+    secrets: [database_admin_password, database_owner_password, database_password]
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./scripts/database-init.sh:/docker-entrypoint-initdb.d/keyphoenix.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U keyphoenix"]
+      interval: 5s
+      retries: 12
+secrets:
+  database_url: {file: ./secrets/database_url}
+  migration_database_url: {file: ./secrets/migration_database_url}
+  database_admin_password: {file: ./secrets/database_admin_password}
+  database_owner_password: {file: ./secrets/database_owner_password}
+  database_password: {file: ./secrets/database_password}
+  master_key: {file: ./secrets/master_key}
+  setup_token: {file: ./secrets/setup_token}
+volumes:
+  database:
+  checkpoints:

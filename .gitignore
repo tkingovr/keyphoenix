@@ -1,0 +1,6 @@
+/keyphoenix
+.env
+/secrets/
+/web/node_modules/
+/web/dist/*
+!/web/dist/.gitkeep
