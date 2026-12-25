@@ -31,6 +31,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/connector/demo"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra/entrasim"
+	"github.com/tkingovr/keyphoenix/internal/secretbox"
 	"github.com/tkingovr/keyphoenix/internal/store/storetest"
 )
 
@@ -60,7 +61,7 @@ type person struct {
 func start(t *testing.T) *env {
 	t.Helper()
 	db := storetest.Open(t)
-	log, err := audit.New(db, storetest.MasterKey)
+	log, err := audit.New(db, storetest.Keyring(t, db, secretbox.AuditChain), storetest.Keyring(t, db, secretbox.AuditCheckpoints))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +70,7 @@ func start(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connections, err := connection.New(db, log, storetest.MasterKey, registry)
+	connections, err := connection.New(db, log, storetest.Keyring(t, db, secretbox.ConnectionKeys), registry)
 	if err != nil {
 		t.Fatal(err)
 	}

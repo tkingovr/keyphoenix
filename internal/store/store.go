@@ -1,9 +1,13 @@
 // Package store opens the PostgreSQL database, keeps its schema current and
 // confines every query to one tenant.
+//
+// Two logins are used. Migrate runs with the one that owns the tables. Open,
+// which serves requests, runs with one that cannot change the schema.
 package store
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"embed"
 	"errors"
@@ -21,8 +25,9 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-// AppRole is the database role that serves requests. It owns nothing and
-// cannot bypass row-level security.
+// AppRole is the database role that carries the rights for serving requests.
+// It owns nothing and cannot bypass row-level security. The serving login is a
+// member of it and has no other rights.
 const AppRole = "keyphoenix_app"
 
 // Advisory lock numbers. They only need to differ from each other.
@@ -42,42 +47,100 @@ type DB struct {
 	// DefaultTenant is the organization people sign in to. The first release
 	// creates only this one.
 	DefaultTenant string
-	// Superuser is true when the login itself has unlimited rights, which
-	// weakens every protection that relies on AppRole.
-	Superuser bool
 }
 
-// Open applies missing migrations, checks that masterKey is the one this
-// database was created with, and connects as AppRole.
-func Open(ctx context.Context, url string, masterKey []byte) (*DB, error) {
+// ErrLogin means the serving login has rights it must not have.
+var ErrLogin = errors.New("KEYPHOENIX_DATABASE_URL must be a login that only serves: not a superuser, not the owner of the tables, " +
+	"and unable to bypass row-level security. Use a separate login for KEYPHOENIX_MIGRATION_DATABASE_URL; see docs/install.md")
+
+// Open connects as the login that serves requests. That login must hold only
+// AppRole's rights: Open refuses one that owns the tables or could change the
+// schema, so that no flaw in a query can reach past tenant isolation or edit
+// the audit log. It never changes the schema; Migrate does, with another login.
+func Open(ctx context.Context, url string) (*DB, error) {
 	config, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, errors.New("KEYPHOENIX_DATABASE_URL is not a valid PostgreSQL address") // the cause may repeat the password
-	}
-	if err := prepare(ctx, config.ConnConfig, masterKey); err != nil {
-		return nil, err
-	}
-	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-		_, err := conn.Exec(ctx, "SET ROLE "+AppRole)
-		return err
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, err
 	}
 	db := &DB{pool: pool}
-	var bypass bool
-	err = pool.QueryRow(ctx, `SELECT (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user),
-		(SELECT rolsuper FROM pg_roles WHERE rolname = session_user),
-		(SELECT id::text FROM tenants WHERE is_default)`).Scan(&bypass, &db.Superuser, &db.DefaultTenant)
-	if err == nil && bypass {
-		err = fmt.Errorf("database role %s can bypass tenant isolation; remove its SUPERUSER and BYPASSRLS attributes", AppRole)
-	}
-	if err != nil {
+	if err := db.check(ctx); err != nil {
 		pool.Close()
 		return nil, err
 	}
 	return db, nil
+}
+
+func (d *DB) check(ctx context.Context) error {
+	var migrated bool
+	if err := d.pool.QueryRow(ctx, `SELECT to_regclass('public.schema_migrations') IS NOT NULL`).Scan(&migrated); err != nil {
+		return err
+	}
+	names, err := migrationNames()
+	if err != nil {
+		return err
+	}
+	pending := len(names)
+	if migrated {
+		if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM unnest($1::text[]) AS n WHERE n NOT IN (SELECT name FROM schema_migrations)`, names).Scan(&pending); err != nil {
+			return fmt.Errorf("read the schema version: %w", err)
+		}
+	}
+	if pending > 0 {
+		return errors.New("the database is not up to date; run: keyphoenix migrate")
+	}
+	var privileged bool
+	err = d.pool.QueryRow(ctx, `SELECT
+		(SELECT rolsuper OR rolbypassrls OR rolcreaterole FROM pg_roles WHERE rolname = current_user)
+		OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'S', 'v', 'f')
+			AND pg_has_role(current_user, c.relowner, 'MEMBER'))
+		OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND pg_has_role(current_user, p.proowner, 'MEMBER'))
+		OR has_schema_privilege(current_user, 'public', 'CREATE')
+		OR has_table_privilege(current_user, 'audit_events', 'UPDATE, DELETE, TRUNCATE')`).Scan(&privileged)
+	if err != nil {
+		return err
+	}
+	if privileged {
+		return ErrLogin
+	}
+	err = d.pool.QueryRow(ctx, `SELECT id::text FROM tenants WHERE is_default`).Scan(&d.DefaultTenant)
+	if err != nil {
+		return fmt.Errorf("the serving login cannot read the database; grant it the role %s: %w", AppRole, err)
+	}
+	return nil
+}
+
+// Keyring unwraps the data keys of one purpose with the master key.
+func (d *DB) Keyring(ctx context.Context, masterKey []byte, purpose string) (*secretbox.Keyring, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id, wrapped, retired_at IS NULL FROM data_keys WHERE purpose = $1`, purpose)
+	if err != nil {
+		return nil, err
+	}
+	ring := &secretbox.Keyring{Purpose: purpose, Keys: map[string][]byte{}}
+	var id string
+	var wrapped []byte
+	var current bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &wrapped, &current}, func() error {
+		key, err := secretbox.UnwrapKey(masterKey, purpose, id, wrapped)
+		if err != nil {
+			return err
+		}
+		ring.Keys[id] = key
+		if current {
+			ring.Current = id
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if ring.Current == "" {
+		return nil, errors.New("the database has no " + purpose + " key; run: keyphoenix migrate")
+	}
+	return ring, nil
 }
 
 // Close releases all connections.
@@ -125,13 +188,29 @@ func IsUnique(err error) bool {
 	return errors.As(err, &pg) && pg.Code == "23505"
 }
 
-func prepare(ctx context.Context, config *pgx.ConnConfig, masterKey []byte) error {
+func migrationNames() ([]string, error) {
 	names, err := fs.Glob(migrations, "migrations/*.sql")
+	sort.Strings(names)
+	return names, err
+}
+
+// Migrate brings the schema up to date and makes sure that every data key
+// exists. It needs the login that owns the tables, which the server itself
+// never uses, and the master key, to wrap new data keys.
+func Migrate(ctx context.Context, url string, masterKey []byte) error {
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		return errors.New("KEYPHOENIX_MIGRATION_DATABASE_URL is not a valid PostgreSQL address") // the cause may repeat the password
+	}
+	names, err := migrationNames()
 	if err != nil {
 		return err
 	}
-	sort.Strings(names)
 	keyCheck, err := secretbox.DeriveKey(masterKey, "key-check")
+	if err != nil {
+		return err
+	}
+	kekID, err := secretbox.KeyID(masterKey)
 	if err != nil {
 		return err
 	}
@@ -155,11 +234,9 @@ func prepare(ctx context.Context, config *pgx.ConnConfig, masterKey []byte) erro
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockMigrate); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DO $$ BEGIN
-				IF NOT pg_has_role(current_user, '`+AppRole+`', 'SET') THEN GRANT `+AppRole+` TO CURRENT_USER; END IF;
-			END $$;
-			CREATE TABLE IF NOT EXISTS schema_migrations (
-				name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+				name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+			GRANT SELECT ON schema_migrations TO `+AppRole); err != nil {
 			return err
 		}
 		for _, name := range names {
@@ -186,8 +263,74 @@ func prepare(ctx context.Context, config *pgx.ConnConfig, masterKey []byte) erro
 			return err
 		}
 		if !hmac.Equal(stored, keyCheck) {
-			return errors.New("the master key does not match this database; restore the original KEYPHOENIX_MASTER_KEY")
+			return secretbox.ErrMasterKey
+		}
+		for _, purpose := range secretbox.Purposes {
+			id, key := secretbox.NewKeyID(), secretbox.NewKey()
+			var public []byte
+			if purpose == secretbox.AuditCheckpoints {
+				public = ed25519.NewKeyFromSeed(key).Public().(ed25519.PublicKey)
+			}
+			wrapped, err := secretbox.WrapKey(masterKey, purpose, id, key)
+			clear(key)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO data_keys (id, purpose, wrapped, kek_id, public_key) VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT (purpose) WHERE retired_at IS NULL DO NOTHING`, id, purpose, wrapped, kekID, public); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
+}
+
+// RotateMasterKey wraps every data key with a new master key. Nothing that the
+// data keys protect changes, so stored values and the audit chain stay valid.
+// It needs the login that owns the tables. Restart the server with the new
+// master key afterwards.
+func RotateMasterKey(ctx context.Context, url string, from, to []byte) (keys int, err error) {
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return 0, errors.New("cannot connect with KEYPHOENIX_MIGRATION_DATABASE_URL")
+	}
+	defer conn.Close(ctx)
+	check, err := secretbox.DeriveKey(to, "key-check")
+	if err != nil {
+		return 0, err
+	}
+	kekID, err := secretbox.KeyID(to)
+	if err != nil {
+		return 0, err
+	}
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockMigrate); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT id, purpose, wrapped FROM data_keys FOR UPDATE`)
+		if err != nil {
+			return err
+		}
+		type row struct {
+			id, purpose string
+			wrapped     []byte
+		}
+		all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (x row, err error) { return x, r.Scan(&x.id, &x.purpose, &x.wrapped) })
+		if err != nil {
+			return err
+		}
+		for _, k := range all {
+			wrapped, err := secretbox.Rewrap(from, to, k.purpose, k.id, k.wrapped)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE data_keys SET wrapped = $2, kek_id = $3 WHERE id = $1`, k.id, wrapped, kekID); err != nil {
+				return err
+			}
+		}
+		keys = len(all)
+		_, err = tx.Exec(ctx, `UPDATE instance SET key_check = $1`, check)
+		return err
+	})
+	return keys, err
 }

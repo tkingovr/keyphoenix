@@ -2,14 +2,17 @@ package audit_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tkingovr/keyphoenix/internal/audit"
+	"github.com/tkingovr/keyphoenix/internal/secretbox"
 	"github.com/tkingovr/keyphoenix/internal/store/storetest"
 )
 
@@ -20,7 +23,7 @@ var (
 
 func open(t *testing.T) (*audit.Log, *pgxpool.Pool) {
 	db := storetest.Open(t)
-	l, err := audit.New(db, storetest.MasterKey)
+	l, err := audit.New(db, storetest.Keyring(t, db, secretbox.AuditChain), storetest.Keyring(t, db, secretbox.AuditCheckpoints))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +136,73 @@ func TestSecretsAreRedacted(t *testing.T) {
 	}
 }
 
+// Someone who controls the database but holds no key can recompute the public
+// hashes after an edit. The MAC, and failing that a checkpoint, must expose it.
+func TestForgedChainIsDetected(t *testing.T) {
+	l, pool := open(t)
+	write(t, l, 5)
+	cp, err := l.Checkpoint(ctx, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tamper(t, pool, `UPDATE audit_events SET actor_name = 'Mallory' WHERE seq = 3`)
+	if err := audit.RehashForTest(ctx, pool, tenant, 3); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := l.Verify(ctx, tenant, nil)
+	if err != nil || rep.Intact || rep.ProblemSeq != 3 || !strings.Contains(rep.Problem, "not written by this installation") {
+		t.Fatalf("with the key: %+v, %v", rep, err)
+	}
+
+	// An auditor has the public key and the checkpoints, and no secret.
+	_, key := l.PublicKey()
+	public, _ := base64.StdEncoding.DecodeString(key)
+	auditor := audit.NewVerifier(storetest.Open(t), public)
+	if _, err := auditor.Checkpoint(ctx, tenant); err == nil {
+		t.Error("a verifier signed a checkpoint")
+	}
+	auditor = audit.NewVerifierForTest(l, public)
+	rep, err = auditor.Verify(ctx, tenant, []audit.Checkpoint{cp})
+	if err != nil || rep.Intact || rep.ProblemSeq != 5 || rep.Authenticated {
+		t.Fatalf("auditor with a checkpoint: %+v, %v", rep, err)
+	}
+	// Without a checkpoint the auditor cannot tell, and the report says so.
+	rep, err = auditor.Verify(ctx, tenant, nil)
+	if err != nil || !rep.Intact || rep.Authenticated || rep.Checkpoints != 0 {
+		t.Fatalf("auditor without a checkpoint: %+v, %v", rep, err)
+	}
+}
+
+func TestCheckpointsMustBeSigned(t *testing.T) {
+	l, _ := open(t)
+	write(t, l, 3)
+	cp, err := l.Checkpoint(ctx, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := l.Verify(ctx, tenant, []audit.Checkpoint{cp}); err != nil || !rep.Intact || rep.Checkpoints != 1 || !rep.Authenticated {
+		t.Fatalf("signed: %+v, %v", rep, err)
+	}
+	mine := tenant
+	other, _ := open(t) // another installation, with its own signing key
+	for name, change := range map[string]func(*audit.Checkpoint){
+		"higher entry":    func(c *audit.Checkpoint) { c.Seq = 9 },
+		"another hash":    func(c *audit.Checkpoint) { c.Hash = strings.Repeat("0", 64) },
+		"another time":    func(c *audit.Checkpoint) { c.At = c.At.Add(time.Second) },
+		"no signature":    func(c *audit.Checkpoint) { c.Signature = "" },
+		"another signer":  func(c *audit.Checkpoint) { o, _ := other.Checkpoint(ctx, tenant); c.Signature = o.Signature },
+		"another key ID":  func(c *audit.Checkpoint) { c.KeyID = "0000000000000000" },
+		"mangled base64":  func(c *audit.Checkpoint) { c.Signature = "!" + c.Signature },
+		"shorter history": func(c *audit.Checkpoint) { c.Seq = 2 },
+	} {
+		forged := cp
+		change(&forged)
+		if rep, err := l.Verify(ctx, mine, []audit.Checkpoint{forged}); err != nil || rep.Intact || !strings.Contains(rep.Problem, "not signed") {
+			t.Errorf("%s: %+v, %v", name, rep, err)
+		}
+	}
+}
+
 func TestParseCheckpoints(t *testing.T) {
 	l, _ := open(t)
 	write(t, l, 2)
@@ -144,5 +214,8 @@ func TestParseCheckpoints(t *testing.T) {
 	}
 	if _, err := audit.ParseCheckpoints("{}"); err == nil {
 		t.Error("empty object accepted")
+	}
+	if _, err := audit.ParseCheckpoints(`{"tenant":"t","seq":1,"hash":"00"}`); err == nil {
+		t.Error("unsigned checkpoint accepted")
 	}
 }

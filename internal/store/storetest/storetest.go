@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/tkingovr/keyphoenix/internal/secretbox"
 	"github.com/tkingovr/keyphoenix/internal/store"
 )
 
@@ -54,11 +55,58 @@ func URL(t *testing.T) string {
 	return u.String()
 }
 
-// Open returns a migrated database, limited to the server's own role.
+// servingRole is the login the tests serve with. Roles belong to the whole
+// database server, so every test database shares it.
+const servingRole = "kp_test_serving"
+
+// ServingURL returns the address of the same database for the login that only
+// serves. Migrate must have run first, because it creates the role's rights.
+func ServingURL(t *testing.T, admin string) string {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	// Test binaries run at the same time, so another may be creating the role.
+	if _, err := conn.Exec(ctx, fmt.Sprintf(`DO $$ BEGIN
+			IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%[1]s') THEN
+				CREATE ROLE %[1]s LOGIN PASSWORD 'test';
+			END IF;
+		EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+		END $$`, servingRole)); err != nil {
+		t.Fatal(err)
+	}
+	var member bool
+	if err := conn.QueryRow(ctx, `SELECT pg_has_role($1, $2, 'USAGE')`, servingRole, store.AppRole).Scan(&member); err != nil {
+		t.Fatal(err)
+	}
+	if !member {
+		// Two concurrent grants of the same role can collide; the loser finds it granted.
+		if _, err := conn.Exec(ctx, fmt.Sprintf(`GRANT %s TO %s`, store.AppRole, servingRole)); err != nil {
+			if err := conn.QueryRow(ctx, `SELECT pg_has_role($1, $2, 'USAGE')`, servingRole, store.AppRole).Scan(&member); err != nil || !member {
+				t.Fatal(err)
+			}
+		}
+	}
+	u, err := url.Parse(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(servingRole, "test")
+	return u.String()
+}
+
+// Open returns a migrated database, reached as the login that only serves.
 func Open(t *testing.T) *store.DB {
 	t.Helper()
 	u := URL(t)
-	db, err := store.Open(context.Background(), u, MasterKey)
+	ctx := context.Background()
+	if err := store.Migrate(ctx, u, MasterKey); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(ctx, ServingURL(t, u))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +115,17 @@ func Open(t *testing.T) *store.DB {
 	return db
 }
 
-var urls sync.Map // *store.DB to its address
+// Keyring returns the database's data keys of one purpose.
+func Keyring(t *testing.T, db *store.DB, purpose string) *secretbox.Keyring {
+	t.Helper()
+	ring, err := db.Keyring(context.Background(), MasterKey, purpose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ring
+}
+
+var urls sync.Map // *store.DB to its owner's address
 
 // Admin returns an unrestricted connection to the same database, for tests that
 // act as someone who controls the database server.

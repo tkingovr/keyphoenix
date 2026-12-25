@@ -71,9 +71,9 @@ type Service struct {
 	busy     chan struct{} // limits checks that run at once
 }
 
-// New returns a Service.
-func New(db *store.DB, log *audit.Log, masterKey []byte, registry *connector.Registry) (*Service, error) {
-	box, err := secretbox.New(masterKey, "connection-keys")
+// New returns a Service. keys encrypts the connections' private keys.
+func New(db *store.DB, log *audit.Log, keys *secretbox.Keyring, registry *connector.Registry) (*Service, error) {
+	box, err := secretbox.New(keys)
 	if err != nil {
 		return nil, err
 	}

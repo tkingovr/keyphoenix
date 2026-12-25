@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -30,10 +31,14 @@ import (
 
 const usage = `Usage: keyphoenix [command]
 
-  serve          run the server (default)
-  genkey         print a new master key
-  verify-audit   check the audit log against its checkpoints
-  healthcheck    ask a running server on this machine whether it is healthy
+  serve               run the server (default)
+  migrate             bring the database up to date; needs the login that owns the tables
+  genkey              print a new master key
+  rotate-master-key   replace the master key; stop the server first
+  audit-key           print the public key that checks audit checkpoints
+  verify-audit        check the audit log against its checkpoints
+                      with --public-key KEY: check without the master key
+  healthcheck         ask a running server on this machine whether it is healthy
 `
 
 func main() {
@@ -48,10 +53,16 @@ func main() {
 	switch command {
 	case "serve":
 		err = serve(ctx)
+	case "migrate":
+		err = migrate(ctx)
 	case "genkey":
-		fmt.Println(base64.StdEncoding.EncodeToString(secretbox.NewMasterKey()))
+		fmt.Println(base64.StdEncoding.EncodeToString(secretbox.NewKey()))
+	case "rotate-master-key":
+		err = rotateMasterKey(ctx)
+	case "audit-key":
+		err = auditKey(ctx)
 	case "verify-audit":
-		err = verifyAudit(ctx)
+		err = verifyAudit(ctx, os.Args[2:])
 	case "healthcheck":
 		err = healthcheck(ctx)
 	default:
@@ -64,36 +75,100 @@ func main() {
 	}
 }
 
-func open(ctx context.Context) (config.Config, *store.DB, *audit.Log, error) {
-	cfg, err := config.Load(os.Getenv)
-	if err != nil {
-		return cfg, nil, nil, err
-	}
-	db, err := store.Open(ctx, cfg.DatabaseURL, cfg.MasterKey)
-	if err != nil {
-		return cfg, nil, nil, err
-	}
-	log, err := audit.New(db, cfg.MasterKey)
-	if err != nil {
-		db.Close()
-	}
-	return cfg, db, log, err
+// app is what every command that reads the database with the master key needs.
+type app struct {
+	cfg  config.Config
+	db   *store.DB
+	log  *audit.Log
+	keys *secretbox.Keyring // encrypts connection keys
 }
 
-func serve(ctx context.Context) error {
-	cfg, db, log, err := open(ctx)
+func open(ctx context.Context) (*app, error) {
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	db, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return nil, err
+	}
+	a := &app{cfg: cfg, db: db}
+	var rings [3]*secretbox.Keyring
+	for i, purpose := range []string{secretbox.ConnectionKeys, secretbox.AuditChain, secretbox.AuditCheckpoints} {
+		if rings[i], err = db.Keyring(ctx, cfg.MasterKey, purpose); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	a.keys = rings[0]
+	if a.log, err = audit.New(db, rings[1], rings[2]); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return a, nil
+}
+
+func migrate(ctx context.Context) error {
+	url, err := config.MigrationDatabaseURL(os.Getenv)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	if db.Superuser {
-		slog.Warn("the database login is a superuser; use an ordinary one, as docs/install.md describes")
+	key, err := config.Key(os.Getenv, "KEYPHOENIX_MASTER_KEY")
+	if err != nil {
+		return err
 	}
+	if err := store.Migrate(ctx, url, key); err != nil {
+		return err
+	}
+	slog.Info("the database is up to date")
+	return nil
+}
+
+// rotateMasterKey wraps the data keys with KEYPHOENIX_NEW_MASTER_KEY. The
+// values they protect, and the audit chain, are untouched.
+func rotateMasterKey(ctx context.Context) error {
+	url, err := config.MigrationDatabaseURL(os.Getenv)
+	if err != nil {
+		return err
+	}
+	from, err := config.Key(os.Getenv, "KEYPHOENIX_MASTER_KEY")
+	if err != nil {
+		return err
+	}
+	to, err := config.Key(os.Getenv, "KEYPHOENIX_NEW_MASTER_KEY")
+	if err != nil {
+		return err
+	}
+	n, err := store.RotateMasterKey(ctx, url, from, to)
+	if err != nil {
+		return err
+	}
+	slog.Info("master key replaced; start the server with the new key and destroy the old one once it runs", "data_keys", n)
+	return nil
+}
+
+func auditKey(ctx context.Context) error {
+	a, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer a.db.Close()
+	id, key := a.log.PublicKey()
+	return json.NewEncoder(os.Stdout).Encode(map[string]string{"algorithm": "Ed25519", "key_id": id, "public_key": key})
+}
+
+func serve(ctx context.Context) error {
+	a, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	cfg, db, log := a.cfg, a.db, a.log
+	defer db.Close()
 	registry, err := connector.NewRegistry(entra.New(), demo.Connector{})
 	if err != nil {
 		return err
 	}
-	connections, err := connection.New(db, log, cfg.MasterKey, registry)
+	connections, err := connection.New(db, log, a.keys, registry)
 	if err != nil {
 		return err
 	}
@@ -147,7 +222,7 @@ func maintain(ctx context.Context, db *store.DB, log *audit.Log, accounts *auth.
 			}
 			c, err := log.Checkpoint(ctx, tenant)
 			if err == nil && c.Seq > last[tenant] {
-				slog.Info("audit checkpoint", "tenant", c.Tenant, "seq", c.Seq, "hash", c.Hash)
+				slog.Info("audit checkpoint", "tenant", c.Tenant, "seq", c.Seq, "hash", c.Hash, "at", c.At, "key_id", c.KeyID, "signature", c.Signature)
 				err = file.append(c)
 			}
 			if err != nil {
@@ -195,13 +270,39 @@ func (f checkpointFile) read() ([]audit.Checkpoint, error) {
 	return audit.ParseCheckpoints(string(b))
 }
 
-func verifyAudit(ctx context.Context) error {
-	cfg, db, log, err := open(ctx)
-	if err != nil {
-		return err
+// verifyAudit checks every tenant's chain. With --public-key it needs neither
+// the master key nor the owner's login, so an auditor can run it: it then
+// proves only what the signed checkpoints cover.
+func verifyAudit(ctx context.Context, args []string) error {
+	var db *store.DB
+	var log *audit.Log
+	file := checkpointFile(os.Getenv("KEYPHOENIX_CHECKPOINT_FILE"))
+	switch {
+	case len(args) == 0:
+		a, err := open(ctx)
+		if err != nil {
+			return err
+		}
+		db, log = a.db, a.log
+	case len(args) == 2 && args[0] == "--public-key":
+		public, err := base64.StdEncoding.DecodeString(args[1])
+		if err != nil || len(public) != ed25519.PublicKeySize {
+			return errors.New("--public-key must be the public_key value that keyphoenix audit-key prints")
+		}
+		url, err := config.DatabaseURL(os.Getenv)
+		if err != nil {
+			return err
+		}
+		if db, err = store.Open(ctx, url); err != nil {
+			return err
+		}
+		log = audit.NewVerifier(db, public)
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 	defer db.Close()
-	checkpoints, err := checkpointFile(cfg.CheckpointFile).read()
+	checkpoints, err := file.read()
 	if err != nil {
 		return err
 	}

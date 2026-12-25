@@ -15,9 +15,10 @@ import (
 
 // Config holds every setting the server needs.
 type Config struct {
+	// DatabaseURL is the login that serves requests. It cannot change the schema.
 	DatabaseURL string
-	// MasterKey encrypts connector keys and authenticates the audit log. It
-	// must be kept outside the database.
+	// MasterKey wraps the data keys that encrypt connector keys and
+	// authenticate the audit log. It must be kept outside the database.
 	MasterKey []byte
 	// SetupToken must be entered to create the first administrator.
 	SetupToken string
@@ -49,16 +50,8 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.DatabaseURL == "" {
 		return c, errors.New("KEYPHOENIX_DATABASE_URL is not set")
 	}
-	key, err := valueOrFile(getenv, "KEYPHOENIX_MASTER_KEY")
-	if err != nil {
+	if c.MasterKey, err = Key(getenv, "KEYPHOENIX_MASTER_KEY"); err != nil {
 		return c, err
-	}
-	if key == "" {
-		return c, errors.New("KEYPHOENIX_MASTER_KEY is not set; create one with: keyphoenix genkey")
-	}
-	// Never include the value in an error: errors are logged.
-	if c.MasterKey, err = base64.StdEncoding.DecodeString(key); err != nil || len(c.MasterKey) != 32 {
-		return c, errors.New("KEYPHOENIX_MASTER_KEY must be 32 random bytes in base64; create one with: keyphoenix genkey")
 	}
 	if c.SetupToken, err = valueOrFile(getenv, "KEYPHOENIX_SETUP_TOKEN"); err != nil {
 		return c, err
@@ -104,6 +97,43 @@ func Load(getenv func(string) string) (Config, error) {
 		return c, errors.New("set both KEYPHOENIX_TLS_CERT_FILE and KEYPHOENIX_TLS_KEY_FILE, or neither")
 	}
 	return c, nil
+}
+
+// Key reads a 32-byte key in base64 from the variable name, or from the file
+// that name_FILE points to.
+func Key(getenv func(string) string, name string) ([]byte, error) {
+	v, err := valueOrFile(getenv, name)
+	if err != nil {
+		return nil, err
+	}
+	if v == "" {
+		return nil, errors.New(name + " is not set; create one with: keyphoenix genkey")
+	}
+	// Never include the value in an error: errors are logged.
+	key, err := base64.StdEncoding.DecodeString(v)
+	if err != nil || len(key) != 32 {
+		return nil, errors.New(name + " must be 32 random bytes in base64; create one with: keyphoenix genkey")
+	}
+	return key, nil
+}
+
+// MigrationDatabaseURL returns the login that owns the tables. Only the
+// migrate and rotate-master-key commands use it; the server never does.
+func MigrationDatabaseURL(getenv func(string) string) (string, error) {
+	v, err := valueOrFile(getenv, "KEYPHOENIX_MIGRATION_DATABASE_URL")
+	if err == nil && v == "" {
+		err = errors.New("KEYPHOENIX_MIGRATION_DATABASE_URL is not set: the address of the login that owns the tables")
+	}
+	return v, err
+}
+
+// DatabaseURL returns the serving login alone, for commands that need nothing else.
+func DatabaseURL(getenv func(string) string) (string, error) {
+	v, err := valueOrFile(getenv, "KEYPHOENIX_DATABASE_URL")
+	if err == nil && v == "" {
+		err = errors.New("KEYPHOENIX_DATABASE_URL is not set")
+	}
+	return v, err
 }
 
 func valueOrFile(getenv func(string) string, name string) (string, error) {

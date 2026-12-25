@@ -1,16 +1,23 @@
 // Package audit keeps a tamper-evident record of what happened and who did it.
 //
-// Each tenant has its own chain. Every entry carries an HMAC over its own content and the previous entry's
-// HMAC. The key comes from the master key, which is not in the database, so
-// someone who controls only the database cannot rebuild the chain. Removing the
-// newest entries leaves a valid shorter chain; checkpoints kept elsewhere
-// expose that.
+// Each tenant has its own chain. Every entry carries a hash over its own
+// content and the previous entry's hash, which anyone can recompute, and a MAC
+// of that hash made with a key the database holds only in wrapped form. So
+// someone who controls only the database cannot rebuild the chain, and someone
+// who holds no key at all can still check it against a signed checkpoint.
+//
+// Removing the newest entries leaves a valid shorter chain. Checkpoints kept
+// elsewhere expose that. Each is signed with an Ed25519 key, so a checkpoint
+// can be checked with the public key alone and cannot be made without the
+// private one.
 package audit
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -75,26 +82,42 @@ type Record struct {
 	keyID    string
 	prevHash []byte
 	hash     []byte
+	mac      []byte
 }
 
 // Log appends to and checks the audit trail.
 type Log struct {
-	db    *store.DB
-	key   []byte
-	keyID string
+	db *store.DB
+	// chain authenticates entries. Nil in a Log that can only verify publicly.
+	chain *secretbox.Keyring
+	// signer signs checkpoints; nil in a Log that can only verify.
+	signer    ed25519.PrivateKey
+	public    ed25519.PublicKey
+	signingID string
 }
 
-// New returns a Log keyed from the master key.
-func New(db *store.DB, masterKey []byte) (*Log, error) {
-	key, err := secretbox.DeriveKey(masterKey, "audit-chain")
-	if err != nil {
-		return nil, err
+// New returns a Log that writes and verifies. chain authenticates entries and
+// checkpoints holds the seed of the key that signs checkpoints.
+func New(db *store.DB, chain, checkpoints *secretbox.Keyring) (*Log, error) {
+	if len(chain.Key()) != secretbox.KeyLen || len(checkpoints.Key()) != ed25519.SeedSize {
+		return nil, errors.New("unusable audit keys")
 	}
-	id, err := secretbox.KeyID(masterKey)
-	if err != nil {
-		return nil, err
-	}
-	return &Log{db, key, id}, nil
+	signer := ed25519.NewKeyFromSeed(checkpoints.Key())
+	return &Log{db: db, chain: chain, signer: signer, public: signer.Public().(ed25519.PublicKey), signingID: checkpoints.Current}, nil
+}
+
+// NewVerifier returns a Log that can only check the chain against checkpoints
+// signed by the given public key. It needs no secret, so an auditor can run it.
+// It cannot tell whether an entry not yet covered by a checkpoint was forged.
+func NewVerifier(db *store.DB, public ed25519.PublicKey) *Log {
+	return &Log{db: db, public: public}
+}
+
+// PublicKey returns the key that checks checkpoint signatures, and its ID.
+// Keep a copy outside the database: someone who controls the database could
+// otherwise swap it for their own.
+func (l *Log) PublicKey() (id, key string) {
+	return l.signingID, base64.StdEncoding.EncodeToString(l.public)
 }
 
 // Append adds an event inside the caller's transaction, so a change and its
@@ -115,7 +138,7 @@ func (l *Log) Append(ctx context.Context, tx pgx.Tx, e Event) error {
 		return err
 	}
 	r := Record{Category: e.Category, Action: e.Action, Outcome: e.Outcome, Actor: e.Actor,
-		TargetType: e.TargetType, TargetID: e.TargetID, details: string(details), keyID: l.keyID, prevHash: []byte{}}
+		TargetType: e.TargetType, TargetID: e.TargetID, details: string(details), keyID: l.chain.Current, prevHash: []byte{}}
 	if r.tenant, err = store.TenantOf(ctx, tx); err != nil {
 		return err
 	}
@@ -125,12 +148,12 @@ func (l *Log) Append(ctx context.Context, tx pgx.Tx, e Event) error {
 	}
 	r.Seq++
 	r.At = time.Now().UTC().Truncate(time.Microsecond) // PostgreSQL's precision
-	r.hash = l.sum(r)
+	r.hash = sum(r)
 	_, err = tx.Exec(ctx, `INSERT INTO audit_events
-		(seq, at, category, action, outcome, actor_type, actor_id, actor_name, target_type, target_id, details, key_id, prev_hash, hash)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+		(seq, at, category, action, outcome, actor_type, actor_id, actor_name, target_type, target_id, details, key_id, prev_hash, hash, mac)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 		r.Seq, r.At, r.Category, r.Action, r.Outcome, r.Actor.Type, r.Actor.ID, r.Actor.Name,
-		r.TargetType, r.TargetID, r.details, r.keyID, r.prevHash, r.hash)
+		r.TargetType, r.TargetID, r.details, r.keyID, r.prevHash, r.hash, authenticate(l.chain.Key(), r.hash))
 	return err
 }
 
@@ -139,31 +162,40 @@ func (l *Log) Write(ctx context.Context, tenant string, e Event) error {
 	return l.db.InTenant(ctx, tenant, func(tx pgx.Tx) error { return l.Append(ctx, tx, e) })
 }
 
-func (l *Log) sum(r Record) []byte {
-	mac := hmac.New(sha256.New, l.key)
+// sum is the entry's hash. It uses no key, so that anyone holding the entries
+// can recompute it.
+func sum(r Record) []byte {
+	h := sha256.New()
 	var n [8]byte
 	field := func(b []byte) { // the length prefix keeps neighbouring fields apart
 		binary.BigEndian.PutUint64(n[:], uint64(len(b)))
-		mac.Write(n[:])
-		mac.Write(b)
+		h.Write(n[:])
+		h.Write(b)
 	}
+	h.Write([]byte("keyphoenix audit entry v1\n"))
 	binary.BigEndian.PutUint64(n[:], uint64(r.Seq))
-	mac.Write(n[:])
+	h.Write(n[:])
 	for _, s := range []string{r.tenant, r.At.UTC().Format(time.RFC3339Nano), r.Category, r.Action, r.Outcome,
 		r.Actor.Type, r.Actor.ID, r.Actor.Name, r.TargetType, r.TargetID, r.details, r.keyID} {
 		field([]byte(s))
 	}
 	field(r.prevHash)
+	return h.Sum(nil)
+}
+
+func authenticate(key, hash []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(hash)
 	return mac.Sum(nil)
 }
 
 const selectRecords = `SELECT tenant_id::text, seq, at, category, action, outcome, actor_type, actor_id, actor_name,
-	target_type, target_id, details, key_id, prev_hash, hash FROM audit_events `
+	target_type, target_id, details, key_id, prev_hash, hash, mac FROM audit_events `
 
 func scanRecord(rows pgx.CollectableRow) (Record, error) {
 	var r Record
 	err := rows.Scan(&r.tenant, &r.Seq, &r.At, &r.Category, &r.Action, &r.Outcome, &r.Actor.Type, &r.Actor.ID, &r.Actor.Name,
-		&r.TargetType, &r.TargetID, &r.details, &r.keyID, &r.prevHash, &r.hash)
+		&r.TargetType, &r.TargetID, &r.details, &r.keyID, &r.prevHash, &r.hash, &r.mac)
 	r.At = r.At.UTC()
 	r.Hash = hex.EncodeToString(r.hash)
 	if json.Valid([]byte(r.details)) {
@@ -188,18 +220,35 @@ func (l *Log) List(ctx context.Context, tenant string, before int64, limit int) 
 	return records, err
 }
 
-// Checkpoint is the chain's newest entry at one moment. A copy kept outside
-// the database shows later whether entries were removed.
+// Checkpoint is the chain's newest entry at one moment, signed. A copy kept
+// outside the database shows later whether entries were removed or rewritten.
 type Checkpoint struct {
 	Tenant string    `json:"tenant"`
 	Seq    int64     `json:"seq"`
 	Hash   string    `json:"hash"`
 	At     time.Time `json:"at"`
+	// KeyID names the signing key. Signature is Ed25519 over Message, in base64.
+	KeyID     string `json:"key_id"`
+	Signature string `json:"signature"`
 }
 
-// Checkpoint returns the current end of the chain.
+// Message returns the exact bytes that a checkpoint's signature covers.
+func (c Checkpoint) Message() []byte {
+	return fmt.Appendf(nil, "keyphoenix audit checkpoint v1\n%s\n%d\n%s\n%s\n%s\n", c.Tenant, c.Seq, c.Hash, c.At.UTC().Format(time.RFC3339), c.KeyID)
+}
+
+// Signed reports whether the checkpoint was signed by the given key.
+func (c Checkpoint) Signed(public ed25519.PublicKey) bool {
+	sig, err := base64.StdEncoding.DecodeString(c.Signature)
+	return err == nil && len(public) == ed25519.PublicKeySize && ed25519.Verify(public, c.Message(), sig)
+}
+
+// Checkpoint returns the current end of the chain, signed.
 func (l *Log) Checkpoint(ctx context.Context, tenant string) (Checkpoint, error) {
-	c := Checkpoint{Tenant: tenant, At: time.Now().UTC().Truncate(time.Second)}
+	c := Checkpoint{Tenant: tenant, At: time.Now().UTC().Truncate(time.Second), KeyID: l.signingID}
+	if l.signer == nil {
+		return c, errors.New("this log can only verify")
+	}
 	err := l.db.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `SELECT seq, encode(hash, 'hex') FROM audit_events ORDER BY seq DESC LIMIT 1`).Scan(&c.Seq, &c.Hash)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -207,27 +256,37 @@ func (l *Log) Checkpoint(ctx context.Context, tenant string) (Checkpoint, error)
 		}
 		return err
 	})
+	c.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(l.signer, c.Message()))
 	return c, err
 }
 
 // Report is the result of checking the whole chain.
 type Report struct {
-	Intact      bool   `json:"intact"`
-	Events      int64  `json:"events"`
-	Checkpoints int    `json:"checkpoints_checked"`
-	Problem     string `json:"problem,omitempty"`
+	Intact      bool  `json:"intact"`
+	Events      int64 `json:"events"`
+	Checkpoints int   `json:"checkpoints_checked"`
+	// Authenticated is false when the check ran without the key that
+	// authenticates entries, so only checkpoints vouch for them.
+	Authenticated bool   `json:"entries_authenticated"`
+	Problem       string `json:"problem,omitempty"`
 	// ProblemSeq is the first entry that is wrong or missing.
 	ProblemSeq int64 `json:"problem_seq,omitempty"`
 }
 
 // Verify recomputes every hash and compares the chain with the tenant's own
-// checkpoints. Checkpoints of other tenants are ignored.
+// checkpoints. Checkpoints of other tenants are ignored. A checkpoint that
+// this installation's key did not sign counts as tampering: an unsigned line
+// could have been written by anyone.
 func (l *Log) Verify(ctx context.Context, tenant string, checkpoints []Checkpoint) (Report, error) {
-	var rep Report
+	rep := Report{Authenticated: l.chain != nil}
 	want := map[int64][]string{}
 	for _, c := range checkpoints {
 		if c.Tenant != tenant {
 			continue
+		}
+		if !c.Signed(l.public) {
+			rep.Problem, rep.ProblemSeq = fmt.Sprintf("The checkpoint for entry %d is not signed by this installation's key.", c.Seq), c.Seq
+			return rep, nil
 		}
 		rep.Checkpoints++
 		if c.Seq > 0 {
@@ -259,8 +318,14 @@ func (l *Log) verify(ctx context.Context, tx pgx.Tx, want map[int64][]string, re
 		if r.Seq != next {
 			return fail(next, "Entry %d is missing.", next)
 		}
-		if !hmac.Equal(r.prevHash, prev) || !hmac.Equal(r.hash, l.sum(r)) {
+		if !hmac.Equal(r.prevHash, prev) || !hmac.Equal(r.hash, sum(r)) {
 			return fail(r.Seq, "Entry %d was changed after it was written.", r.Seq)
+		}
+		if l.chain != nil {
+			key := l.chain.Keys[r.keyID]
+			if key == nil || !hmac.Equal(r.mac, authenticate(key, r.hash)) {
+				return fail(r.Seq, "Entry %d was not written by this installation.", r.Seq)
+			}
 		}
 		for _, hash := range want[r.Seq] {
 			if hash != r.Hash {
@@ -288,7 +353,7 @@ func ParseCheckpoints(data string) ([]Checkpoint, error) {
 			continue
 		}
 		var c Checkpoint
-		if err := json.Unmarshal([]byte(line), &c); err != nil || c.Tenant == "" {
+		if err := json.Unmarshal([]byte(line), &c); err != nil || c.Tenant == "" || c.Signature == "" {
 			return nil, fmt.Errorf("line %d is not a checkpoint", i+1)
 		}
 		out = append(out, c)
