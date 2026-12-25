@@ -20,6 +20,32 @@ A name ending in `_FILE` reads the value from a file. Use files for secrets: env
 | `KEYPHOENIX_CHECKPOINT_FILE` | File that receives audit checkpoints | log output only |
 | `KEYPHOENIX_CHECKPOINT_INTERVAL` | How often | `1h` |
 
+These are for the worker only. It also needs `KEYPHOENIX_PUBLIC_URL`, for the link in its messages.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `KEYPHOENIX_SMTP_ADDRESS` | Mail server as `host:port`, such as `smtp.example.com:587` | no email |
+| `KEYPHOENIX_SMTP_FROM` | Sender's address | required with the above |
+| `KEYPHOENIX_SMTP_TLS` | `starttls` or `implicit` (usually port 465). Mail is never sent without encryption | `starttls` |
+| `KEYPHOENIX_SMTP_USERNAME`, `KEYPHOENIX_SMTP_PASSWORD` or `_FILE` | Sign-in to the mail server | none |
+| `KEYPHOENIX_WEBHOOK_INSIDE_HOSTS` | `host:port` pairs of webhook receivers that are inside your network or use another port than 443, separated by commas | none |
+
+## Send alerts
+
+Alerts appear in Keyphoenix without any setup. To send them, open **Alerts**, then **Alert settings**, and add an email address or webhook. **Send test** shows whether it works.
+
+Email needs a mail server first. With Compose, put the settings in a file named `.env` beside `compose.yaml` and the password, if there is one, in `secrets/smtp_password`. Then run `docker compose up --detach --wait`.
+
+```sh
+KEYPHOENIX_SMTP_ADDRESS=smtp.example.com:587
+KEYPHOENIX_SMTP_FROM=keyphoenix@example.com
+KEYPHOENIX_SMTP_USERNAME=keyphoenix
+```
+
+Keyphoenix signs in with a username and password only. Exchange Online is [turning that off](https://techcommunity.microsoft.com/blog/exchange/updated-exchange-online-smtp-auth-basic-authentication-deprecation-timeline/4489835), so use a mail relay with Microsoft 365.
+
+Nothing can warn you when the worker itself is off. Monitor its container with whatever you use for others.
+
 ## Serve other people
 
 The Compose file accepts connections only from the same computer. Put a proxy that handles HTTPS in front, or let Keyphoenix serve HTTPS itself with the two TLS settings. Then set `KEYPHOENIX_PUBLIC_URL` to the public address.
@@ -30,7 +56,7 @@ If PostgreSQL runs on another computer, require TLS with `sslmode=verify-full` i
 
 ## Outgoing connections
 
-Keyphoenix connects only to `login.microsoftonline.com` and `graph.microsoft.com`, on port 443. It ignores proxy settings, because a proxy would hide the final address from its safety check. A network that allows outgoing traffic only through a proxy is not supported yet. Neither are Microsoft's national clouds.
+Only the worker connects to other systems: `login.microsoftonline.com` and `graph.microsoft.com` on port 443, the mail server you set, and the webhooks that administrators add. Webhooks may use only public addresses and port 443, unless you list them in `KEYPHOENIX_WEBHOOK_INSIDE_HOSTS`. It ignores proxy settings, because a proxy would hide the final address from its safety check. A network that allows outgoing traffic only through a proxy is not supported yet. Neither are Microsoft's national clouds.
 
 ## Back up
 
@@ -83,11 +109,15 @@ If someone may have had one of these keys **and** a copy of the database, they h
 
 ## Upgrade
 
-Back up, then `git pull && docker compose up --build --detach --wait`. The `migrate` service updates the database and stops, then the server starts. A failed update leaves the old structure in place, and the server does not start on a database that is not up to date.
+1. Back up, then `git pull`.
+2. Run `scripts/init-secrets.sh`. It adds secret files that the new version needs. If there are none, it says that nothing was changed.
+3. Run `docker compose up --build --detach --wait`.
+
+The `migrate` service updates the database and stops, then the server starts. A failed update leaves the old structure in place, and the server does not start on a database that is not up to date.
 
 Without Compose, run `keyphoenix migrate` with `KEYPHOENIX_MIGRATION_DATABASE_URL` and both keys, then start `keyphoenix serve` and `keyphoenix worker`.
 
-**From a version without the worker:** run `scripts/init-secrets.sh` once before the upgrade. It adds `secrets/worker_key` and changes nothing else. The upgrade then puts the stored connection keys out of the master key's reach. A database backup from before, together with the master key, still opens them, so destroy such backups or create new certificates for the connections.
+**From a version without the worker:** step 2 adds `secrets/worker_key`. The upgrade then puts the stored connection keys out of the master key's reach. A database backup from before, together with the master key, still opens them, so destroy such backups or create new certificates for the connections.
 
 ## Database rights
 

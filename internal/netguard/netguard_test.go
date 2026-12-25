@@ -48,3 +48,22 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 		t.Fatalf("redirect: %v", err)
 	}
 }
+
+// An exception covers one host and port. The same address by another name or
+// port stays blocked.
+func TestExceptionIsExact(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	address := strings.TrimPrefix(srv.URL, "https://") // 127.0.0.1 and a port
+	port := address[strings.LastIndex(address, ":"):]
+	c := ClientWith([]string{address}, address, "localhost"+port, "127.0.0.1")
+	for url, want := range map[string]string{
+		"https://" + address:       "certificate", // it got through to the server
+		"https://localhost" + port: "not a public internet address",
+		"https://127.0.0.1":        "not a public internet address",
+	} {
+		if _, err := c.Get(url); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("GET %s: %v, want %q", url, err, want)
+		}
+	}
+}

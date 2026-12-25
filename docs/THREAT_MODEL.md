@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.7, 2026-12-25 |
+| Version | 0.8, 2026-12-25 |
 | Covers | First release: application, connector framework, Microsoft Entra and demonstration connectors, workflow engine, credential operations, AI assistant |
 | Method | STRIDE per component, cross-referenced to OWASP guidance |
 | Status | Design-stage. Stage 1 controls were checked against [draft PR 2](https://github.com/tkingovr/keyphoenix/pull/2) at commit `b98c662`, and updated after a second review on 2026-12-25; see [Stage 1 check](#stage-1-check). Later stages are design only. [Section 8](#8-design-proposals) holds proposals and says which are decided. A control counts only when its test passes |
@@ -277,7 +277,7 @@ Code review and Go test run against commit `b98c662` of PR 2, on simulated Entra
 | K7 | Met | `TestAccessRules` tries every route as every role and as two kinds of token. A token has only what it was given, never more than its owner and never what needs a person (`TestTokenScopes`), and is deleted on a role change (`TestSessionsEnd`) |
 | K8 | Met | Unknown fields, oversized bodies and wrong types are refused |
 | K9 | Met | `TestTenantsAreIsolated`, `TestEveryTableIsIsolated`. The server serves with a login that owns nothing and refuses to start with one that could change the schema (`TestOwnerCannotServe`, `TestOrdinaryDatabaseUsers`); CI checks the Compose logins. A connection cannot move to another Entra tenant |
-| K10 | Partly | Strict content security policy; names refuse invisible characters. Names from Entra and CSV exports arrive in stage 2 |
+| K10 | Partly | Strict content security policy; names refuse invisible characters. Names in alert emails and webhooks cannot add headers, links or hidden characters (`TestEmail`). Names from Entra and CSV exports arrive in stage 2 |
 | K11 | Met | `TestVerifyDetectsTampering`, `TestDatabaseRefusesEdits`, `TestConcurrentWritesKeepOneChain`. A chain rebuilt by someone who holds no key is detected (`TestForgedChainIsDetected`) |
 | K12 | Partly | Checkpoints are signed, and anything else is refused (`TestCheckpointsMustBeSigned`). They still go to a file and the log on the same host, so the operator must copy them elsewhere (S6). The signing key is stored wrapped by the master key, so whoever holds the master key and the database can still sign (R4) |
 | K13 | Partly | Graph answers are decoded into named fields only. Text from a provider that looks like a secret is redacted before it is stored (`TestHostileText`). Marker tests with Graph responses need Entra discovery |
@@ -286,9 +286,10 @@ Code review and Go test run against commit `b98c662` of PR 2, on simulated Entra
 | K16 | Partly | Go, npm, container image and committed-secret checks run in CI. Base images are pinned by digest. A bill of materials and signed releases come with the first release |
 | K17 | Met | Scans go through the same check. `TestRegistryRefusesWriteCapabilities`, `TestDiscoverHoldsConnectorToDeclaration` |
 | K18 | Met | No write interface, credential or call exists. `TestDemonstrationNeverMixesWithRealData` |
-| K19 | Met for stage 1 | Only Microsoft's two hosts, checked at connection time, no redirects. `TestTokenStaysWithGraph`, `TestClientRefuses`. Code that creates another client or raw connection fails the build (`TestNoOtherClient`), except the health check. The test covers Go's standard library; a new dependency that brings its own client needs review |
-| K20 | Partly | Built in stage 2. Only a complete scan marks records as missing; a gap, failure, timeout or suddenly empty answer marks none (`TestChangesBetweenScans`, `TestScansThatFail`). Scans that died are given up (`TestQueue`). Proven with simulated data only. Alerts for failed scans and stale data are not built |
-| K21 | Partly | A read identity that can write, holds a permission Keyphoenix cannot recognize, or holds any Entra role fails the connection test, which every scan runs first (`TestCheckOutcomes`, `TestReadOnlyNames`, `TestEntraRoleIsRefused`, `TestOwnAccessReadsEveryPage`). Roles that reach the identity through a group are not read. Own-certificate expiry alerts are not built |
+| K19 | Met | Microsoft's two hosts, webhooks and one mail server, all from the worker. Webhooks reach only public addresses on port 443, checked at connection time, with no redirects, and their answers are never read (`TestWebhooksStayOutside`). The operator can allow exact host and port pairs inside the network (`TestExceptionIsExact`); nobody can in the app. Mail is never sent without TLS. `TestTokenStaysWithGraph`, `TestClientRefuses`. Code that creates another client or raw connection fails the build (`TestNoOtherClient`), except the health check. The test covers Go's standard library; a new dependency that brings its own client needs review |
+| K20 | Partly | Built in stage 2. Only a complete scan marks records as missing; a gap, failure, timeout or suddenly empty answer marks none (`TestChangesBetweenScans`, `TestScansThatFail`). Scans that died are given up (`TestQueue`). Two incomplete scans in a row, data older than two scan intervals and a channel that fails three times each raise an alert (`TestScanProblems`, `TestBrokenChannel`), and an incomplete scan ends none (`TestResolution`). A worker that stopped cannot send anything; the web pages say so, but only to someone who looks (R18). Proven with simulated data only |
+| K21 | Partly | A read identity that can write, holds a permission Keyphoenix cannot recognize, or holds any Entra role fails the connection test, which every scan runs first (`TestCheckOutcomes`, `TestReadOnlyNames`, `TestEntraRoleIsRefused`, `TestOwnAccessReadsEveryPage`). Roles that reach the identity through a group are not read. Keyphoenix's own certificates raise the same alerts as others (`TestOwnCertificate`) |
+| K24 | Met | Standard Webhooks signatures over id, time and body (`TestWebhookSignature`). Messages carry names and dates, but no directory ids, thumbprints or owners (`TestDemonstration`). Addresses and signing keys are stored encrypted, and a webhook's address is never shown again, because it often works like a password (`TestAlertRoutes`) |
 
 K3 applies once single sign-on exists. Nothing found in this check blocks stage 1 from merging. Key rotation (R14) and separate database logins (R17) are now built. A second factor or single sign-on (R15) must land before stage 3 enables any write.
 
@@ -350,7 +351,7 @@ One process used to parse requests from the network and also unwrap the key that
 
 ## 9. Residual risks
 
-R1 to R13 remain after every control works. R14 to R17 come from the stage 1 design. R14 and R17 closed on 2026-12-25 and are kept for the record; R15 should close before stage 3. The open ones should appear in the installation guide.
+R1 to R13 remain after every control works. R14 to R17 come from the stage 1 design, and R18 and R19 from alerts. R14 and R17 closed on 2026-12-25 and are kept for the record; R15 should close before stage 3. The open ones should appear in the installation guide.
 
 | # | Residual risk | Level | Why it remains, and what reduces it |
 |---|---|---|---|
@@ -371,6 +372,8 @@ R1 to R13 remain after every control works. R14 to R17 come from the stage 1 des
 | R15 | Stage 1 sign-in is protected by a password alone, so a phished or reused password gives full access to that account | High until K1 is complete | Rate limits and password hashing do not stop phishing. Stage 1 cannot change Entra, which limits the harm. Keep it off the public internet |
 | R16 | Networks that force outbound traffic through a proxy cannot run Keyphoenix | Low | A deliberate trade for address checking. Affects availability, not confidentiality |
 | R17 | **Closed.** Migrations and the running server shared one database login | – | `keyphoenix migrate` uses the owner's login. The server refuses to start with it |
+| R18 | If the worker or its host stops, no alert is sent and nobody is told | Medium | Nothing inside Keyphoenix can report that it is off. Monitor the worker's container from outside |
+| R19 | An administrator can send names and expiry dates of credentials to any public address | Low | Alerts are for people outside the app. Only an administrator can add a channel, and the audit log records it |
 
 ## 10. Requirement coverage
 

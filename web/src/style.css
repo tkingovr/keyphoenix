@@ -114,6 +114,7 @@ dialog::backdrop { background: rgb(10 44 50 / 0.6); }
 .scroll { overflow-x: auto; margin-bottom: 3rem; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 0.75rem 1rem 0.75rem 0; border-bottom: 1.5px solid var(--line); font-weight: 400; }
+.nowrap { white-space: nowrap; }
 thead th { color: var(--quiet); }
 tbody th { font-weight: 600; }
 td select { min-width: 9.5rem; }
@@ -122,6 +123,24 @@ td select { min-width: 9.5rem; }
 .row-actions button { white-space: nowrap; }
 dl { display: grid; gap: 0.75rem; }
 dt { color: var(--quiet); }
+
+/* Alerts */
+.alerts { list-style: none; width: 100%; border-top: 1.5px solid var(--line); margin-bottom: 1.5rem; }
+.alerts li { display: grid; grid-template-columns: 8.5rem 1fr auto; gap: 0.5rem 1.5rem; align-items: start; padding: 1.125rem 0; border-bottom: 1.5px solid var(--line); }
+.alerts li > div { min-width: 0; }
+.alerts h3 { font-size: 1.1875rem; overflow-wrap: anywhere; }
+.countdown { color: var(--petrol); line-height: 1.2; }
+.countdown strong { display: block; font-size: 1.75rem; letter-spacing: -0.01em; }
+.countdown.critical { color: var(--ember); }
+main > .none { margin-bottom: 1.5rem; }
+.note { color: var(--quiet); font-size: 0.9375rem; }
+.switch { display: flex; gap: 0.5rem; margin-bottom: 1.5rem; }
+.switch button { font-weight: 400; border-color: var(--line); }
+.switch [aria-pressed='true'] { background: var(--mist); border-color: var(--petrol); font-weight: 600; }
+.warning { border-left: 4px solid var(--flame); background: #fff4ec; padding: 0.875rem 1rem; margin-bottom: 1.5rem; }
+.hidden-char { font: 0.8em var(--mono); background: #ffe9d9; color: #7a2b06; border-radius: 3px; padding: 0 0.2em; margin: 0 0.1em; }
+.unknown { color: var(--quiet); }
+.rows select.auto { width: auto; }
 
 /* Setup steps */
 .steps { list-style: none; counter-reset: step; display: grid; width: 100%; }
@@ -168,4 +187,5 @@ details p { font-size: 0.9375rem; }
   .rows .when { margin-left: 0; }
   .scale .mid:nth-child(3) { display: none; }
   .pair { grid-template-columns: 1fr; }
+  .alerts li { grid-template-columns: 1fr; justify-items: start; }
 }

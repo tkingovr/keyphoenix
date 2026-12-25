@@ -25,6 +25,7 @@ const (
 	ConnectionKeys   = "connection-keys"   // encrypts Keyphoenix's own sign-in keys
 	AuditChain       = "audit-chain"       // authenticates audit entries
 	AuditCheckpoints = "audit-checkpoints" // seed of the key that signs audit checkpoints
+	AlertChannels    = "alert-channels"    // encrypts webhook addresses and their signing keys
 )
 
 // Purposes lists every data key an installation has.
@@ -32,7 +33,7 @@ var Purposes = append(slices.Clone(MasterPurposes), WorkerPurposes...)
 
 // Which outside key wraps the data keys of which purpose.
 var (
-	MasterPurposes = []string{AuditChain, AuditCheckpoints}
+	MasterPurposes = []string{AuditChain, AuditCheckpoints, AlertChannels}
 	WorkerPurposes = []string{ConnectionKeys}
 )
 
