@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.5, 2026-12-25 |
+| Version | 0.6, 2026-12-25 |
 | Covers | First release: application, connector framework, Microsoft Entra and demonstration connectors, workflow engine, credential operations, AI assistant |
 | Method | STRIDE per component, cross-referenced to OWASP guidance |
 | Status | Design-stage. Stage 1 controls were checked against [draft PR 2](https://github.com/tkingovr/keyphoenix/pull/2) at commit `b98c662`, and updated after a second review on 2026-12-25; see [Stage 1 check](#stage-1-check). Later stages are design only. [Section 8](#8-design-proposals-awaiting-a-decision) holds proposals that are not decided. A control counts only when its test passes |
@@ -280,15 +280,15 @@ Code review and Go test run against commit `b98c662` of PR 2, on simulated Entra
 | K10 | Partly | Strict content security policy; names refuse invisible characters. Names from Entra and CSV exports arrive in stage 2 |
 | K11 | Met | `TestVerifyDetectsTampering`, `TestDatabaseRefusesEdits`, `TestConcurrentWritesKeepOneChain`. A chain rebuilt by someone who holds no key is detected (`TestForgedChainIsDetected`) |
 | K12 | Partly | Checkpoints are signed, and anything else is refused (`TestCheckpointsMustBeSigned`). They still go to a file and the log on the same host, so the operator must copy them elsewhere (S6). The signing key is stored wrapped by the master key, so whoever holds the master key and the database can still sign (R4) |
-| K13 | Partly | Graph answers are decoded into named fields only. Marker tests across storage and exports need discovery, in stage 2 |
+| K13 | Partly | Graph answers are decoded into named fields only. Text from a provider that looks like a secret is redacted before it is stored (`TestHostileText`). Marker tests with Graph responses need Entra discovery |
 | K14 | Partly | `TestSecretsAreRedacted` covers nested values and Entra-style secrets in audit details. Free-text fields do not yet warn about secrets, and other secret formats can pass (R9) |
 | K15 | Met | `TestSealOpen`, `TestOlderDataKeysStillOpen`, `TestWrapKey`, `TestMigrateTwiceAndWrongKey`, `TestRotateMasterKey`. CI replaces the master key in a running installation. Replacing a data key itself is not built; the stored format allows it |
 | K16 | Partly | Go, npm, container image and committed-secret checks run in CI. Base images are pinned by digest. A bill of materials and signed releases come with the first release |
-| K17 | Met | `TestRegistryRefusesWriteCapabilities`, `TestDiscoverHoldsConnectorToDeclaration` |
+| K17 | Met | Scans go through the same check. `TestRegistryRefusesWriteCapabilities`, `TestDiscoverHoldsConnectorToDeclaration` |
 | K18 | Met | No write interface, credential or call exists. `TestDemonstrationNeverMixesWithRealData` |
-| K19 | Met for stage 1 | Only Microsoft's two hosts, checked at connection time, no redirects. `TestTokenStaysWithGraph`, `TestClientRefuses`. Nothing in CI yet stops new code from using another client |
-| K20 | Partly | The connector contract and database can record a partial scan. Behavior arrives in stage 2 |
-| K21 | Partly | A read identity that can write, holds a permission Keyphoenix cannot recognize, or holds any Entra role fails the connection test (`TestCheckOutcomes`, `TestReadOnlyNames`, `TestEntraRoleIsRefused`, `TestOwnAccessReadsEveryPage`). Roles that reach the identity through a group are not read. Own-certificate expiry alerts are not built |
+| K19 | Met for stage 1 | Only Microsoft's two hosts, checked at connection time, no redirects. `TestTokenStaysWithGraph`, `TestClientRefuses`. Code that creates another client or raw connection fails the build (`TestNoOtherClient`), except the health check. The test covers Go's standard library; a new dependency that brings its own client needs review |
+| K20 | Partly | Built in stage 2. Only a complete scan marks records as missing; a gap, failure, timeout or suddenly empty answer marks none (`TestChangesBetweenScans`, `TestScansThatFail`). Scans that died are given up (`TestQueue`). Proven with simulated data only. Alerts for failed scans and stale data are not built |
+| K21 | Partly | A read identity that can write, holds a permission Keyphoenix cannot recognize, or holds any Entra role fails the connection test, which every scan runs first (`TestCheckOutcomes`, `TestReadOnlyNames`, `TestEntraRoleIsRefused`, `TestOwnAccessReadsEveryPage`). Roles that reach the identity through a group are not read. Own-certificate expiry alerts are not built |
 
 K3 applies once single sign-on exists. Nothing found in this check blocks stage 1 from merging. Key rotation (R14) and separate database logins (R17) are now built. A second factor or single sign-on (R15) must land before stage 3 enables any write.
 
@@ -341,7 +341,9 @@ One process parses requests from the network and also unwraps the key that signs
 
 Build the stage 2 scan runner as a second process from the same program, with no listening port, and let only that process unwrap the connection keys. The web process then holds the inventory and nothing that can sign in to Microsoft. Test connection becomes a job for the worker. Each process would need its own wrapping key, which the data key design allows.
 
-This adds one service to the Compose file. It is cheap if the scan runner starts this way, and a rewrite once discovery, alerts and workflows assume one process.
+This adds one service to the Compose file. It is cheap while little depends on one process, and a rewrite once discovery, alerts and workflows assume it.
+
+The scan runner now takes its work from the database and shares nothing else with the web server, so it can move. Until this is decided it runs inside the server, which still unwraps the connection keys.
 
 ## 9. Residual risks
 

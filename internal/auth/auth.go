@@ -29,6 +29,7 @@ const (
 	View              Permission = "view"
 	TestConnections   Permission = "connections.test"
 	ManageConnections Permission = "connections.manage"
+	RunScans          Permission = "scans.run"
 	ManageUsers       Permission = "users.manage"
 	ReadAudit         Permission = "audit.read"
 	RequestChanges    Permission = "changes.request"
@@ -38,9 +39,9 @@ const (
 // Roles maps each role to its permissions.
 var Roles = map[string][]Permission{
 	"viewer":   {View},
-	"operator": {View, TestConnections, RequestChanges},
+	"operator": {View, TestConnections, RunScans, RequestChanges},
 	"approver": {View, ReadAudit, ApproveChanges},
-	"admin":    {View, TestConnections, ManageConnections, ManageUsers, ReadAudit, RequestChanges, ApproveChanges},
+	"admin":    {View, TestConnections, ManageConnections, RunScans, ManageUsers, ReadAudit, RequestChanges, ApproveChanges},
 }
 
 // personOnly lists what an API token may never do, whatever its owner's role:

@@ -195,6 +195,28 @@ paths:
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CheckRun'}}}}
         default: {$ref: '#/components/responses/Error'}
+  /connections/{id}/scans:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List a connection's scans, newest first
+      x-permission: "view"
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ScanList'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Scan a connection
+      description: >-
+        Queues a scan and returns at once. Read the list to follow it. The scan
+        tests the connection first, then reads its applications and credentials
+        into the inventory. Changes nothing at the provider. Answers 409 while
+        a scan of the connection is waiting or running.
+      x-permission: "scans.run"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Scan'}}}}
+        default: {$ref: '#/components/responses/Error'}
   /connections/{id}/certificates:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string}}
@@ -365,7 +387,7 @@ components:
         permissions:
           type: array
           description: Leave it out for a token that can only view.
-          items: {type: string, enum: [view, connections.test, audit.read, changes.request]}
+          items: {type: string, enum: [view, connections.test, scans.run, audit.read, changes.request]}
     NewToken:
       type: object
       properties:
@@ -455,6 +477,44 @@ components:
       type: object
       properties:
         connections: {type: array, items: {$ref: '#/components/schemas/Connection'}}
+    Scan:
+      type: object
+      properties:
+        id: {type: string}
+        connection_id: {type: string}
+        status:
+          type: string
+          enum: [queued, running, completed, partial, failed]
+          description: >-
+            Only a completed scan marks records as missing. A partial one could
+            not read everything. A failed one stopped early; what it had read is saved.
+        requested_at: {type: string, format: date-time}
+        started_at: {type: [string, "null"], format: date-time}
+        finished_at: {type: [string, "null"], format: date-time}
+        problem: {type: [string, "null"], description: Why it failed.}
+        gaps:
+          type: array
+          description: What could not be read. At most the first 100, and counts.gaps has the full number.
+          items:
+            type: object
+            properties:
+              call: {type: string}
+              reason: {type: string}
+        counts:
+          type: object
+          description: Filled in when the scan ends. All but applications and gaps count credentials.
+          properties:
+            applications: {type: integer}
+            credentials: {type: integer}
+            new: {type: integer}
+            changed: {type: integer}
+            returned: {type: integer, description: Were missing and are back.}
+            missing: {type: integer, description: Newly missing.}
+            gaps: {type: integer}
+    ScanList:
+      type: object
+      properties:
+        scans: {type: array, items: {$ref: '#/components/schemas/Scan'}}
     Event:
       type: object
       properties:

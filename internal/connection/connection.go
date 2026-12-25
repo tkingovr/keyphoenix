@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -146,13 +147,13 @@ func (s *Service) create(ctx context.Context, p *auth.Principal, d connector.Des
 			}
 			details["certificate_thumbprint"] = thumbprint
 		}
-		return s.log.Append(ctx, tx, event(p, "connection.created", audit.Success, id, details))
+		return s.log.Append(ctx, tx, event(p.Actor(), "connection.created", audit.Success, id, details))
 	})
 	return id, err
 }
 
-func event(p *auth.Principal, action, outcome, id string, details map[string]any) audit.Event {
-	return audit.Event{Category: "connection", Action: action, Outcome: outcome, Actor: p.Actor(), TargetType: "connection", TargetID: id, Details: details}
+func event(actor audit.Actor, action, outcome, id string, details map[string]any) audit.Event {
+	return audit.Event{Category: "connection", Action: action, Outcome: outcome, Actor: actor, TargetType: "connection", TargetID: id, Details: details}
 }
 
 func (s *Service) addCertificate(ctx context.Context, tx pgx.Tx, tenant, connectionID, state string) (thumbprint string, err error) {
@@ -269,7 +270,7 @@ func (s *Service) Update(ctx context.Context, p *auth.Principal, id, name string
 		if _, err := tx.Exec(ctx, `UPDATE connections SET name = $2, config = $3, updated_at = now() WHERE id = $1`, id, name, config); err != nil {
 			return err
 		}
-		return s.log.Append(ctx, tx, event(p, "connection.changed", audit.Success, id, map[string]any{
+		return s.log.Append(ctx, tx, event(p.Actor(), "connection.changed", audit.Success, id, map[string]any{
 			"name_before": c.Name, "name_after": name, "settings_before": c.Config, "settings_after": config}))
 	})
 	if store.IsUnique(err) {
@@ -289,16 +290,16 @@ func (s *Service) Delete(ctx context.Context, p *auth.Principal, id string) erro
 		if _, err := tx.Exec(ctx, `DELETE FROM connections WHERE id = $1`, id); err != nil {
 			return err
 		}
-		return s.log.Append(ctx, tx, event(p, "connection.removed", audit.Success, id, map[string]any{"name": c.Name, "connector": c.Connector}))
+		return s.log.Append(ctx, tx, event(p.Actor(), "connection.removed", audit.Success, id, map[string]any{"name": c.Name, "connector": c.Connector}))
 	})
 }
 
 // target loads what a connector needs to reach the provider. state selects the
 // active or the pending certificate.
-func (s *Service) target(ctx context.Context, p *auth.Principal, id, state string) (c Connection, conn connector.Connector, t connector.Target, err error) {
+func (s *Service) target(ctx context.Context, tenant, id, state string) (c Connection, conn connector.Connector, t connector.Target, err error) {
 	var sealed, der []byte
 	var d connector.Descriptor
-	err = s.db.InTenant(ctx, p.Tenant, func(tx pgx.Tx) error {
+	err = s.db.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		if c, err = s.get(ctx, tx, id); err != nil {
 			return err
 		}
@@ -322,7 +323,7 @@ func (s *Service) target(ctx context.Context, p *auth.Principal, id, state strin
 	if err != nil {
 		return c, nil, t, err
 	}
-	raw, err := s.box.Open(sealed, keyContext(p.Tenant, id, selfcert.Thumbprint(cert)))
+	raw, err := s.box.Open(sealed, keyContext(tenant, id, selfcert.Thumbprint(cert)))
 	if err != nil {
 		return c, nil, t, err
 	}
@@ -356,7 +357,7 @@ func (s *Service) run(ctx context.Context, conn connector.Connector, t connector
 
 // Check tests a connection and keeps the result.
 func (s *Service) Check(ctx context.Context, p *auth.Principal, id string) (CheckRun, error) {
-	_, conn, t, err := s.target(ctx, p, id, "active")
+	_, conn, t, err := s.target(ctx, p.Tenant, id, "active")
 	if err != nil {
 		return CheckRun{}, err
 	}
@@ -365,14 +366,41 @@ func (s *Service) Check(ctx context.Context, p *auth.Principal, id string) (Chec
 		return run, err
 	}
 	// Keep the result even if the browser has gone.
-	ctx = context.WithoutCancel(ctx)
-	err = s.db.InTenant(ctx, p.Tenant, func(tx pgx.Tx) error {
-		if err := s.saveRun(ctx, tx, id, &run); err != nil {
+	return run, s.record(context.WithoutCancel(ctx), p.Tenant, p.Actor(), id, &run)
+}
+
+func (s *Service) record(ctx context.Context, tenant string, actor audit.Actor, id string, run *CheckRun) error {
+	return s.db.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		if err := s.saveRun(ctx, tx, id, run); err != nil {
 			return err
 		}
-		return s.log.Append(ctx, tx, checkEvent(p, id, run))
+		return s.log.Append(ctx, tx, checkEvent(actor, id, *run))
 	})
-	return run, err
+}
+
+// ForScan prepares a scan. It tests the connection first and keeps the result,
+// so every scan notices lost permissions, and none runs with an identity that
+// could change something at the provider. If the test fails, the error is a
+// connector.Failure with the reason.
+func (s *Service) ForScan(ctx context.Context, tenant, id string) (connectorID string, t connector.Target, err error) {
+	c, conn, t, err := s.target(ctx, tenant, id, "active")
+	if err != nil {
+		return "", t, err
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, CheckTimeout)
+	defer cancel()
+	checks := conn.Check(checkCtx, t)
+	if err := ctx.Err(); err != nil {
+		return "", t, err // the scan was stopped, which says nothing about the connection
+	}
+	run := CheckRun{Status: connector.Status(checks), Checks: checks}
+	if err := s.record(ctx, tenant, audit.System, id, &run); err != nil {
+		return "", t, err
+	}
+	if run.Status == "failed" {
+		return "", t, &connector.Failure{Reason: strings.TrimSpace("The connection test failed, so nothing was read. " + firstProblem(checks))}
+	}
+	return c.Connector, t, nil
 }
 
 func (s *Service) saveRun(ctx context.Context, tx pgx.Tx, id string, run *CheckRun) error {
@@ -384,7 +412,7 @@ func (s *Service) saveRun(ctx context.Context, tx pgx.Tx, id string, run *CheckR
 		RETURNING ran_at`, id, run.Status, results).Scan(&run.RanAt)
 }
 
-func checkEvent(p *auth.Principal, id string, run CheckRun) audit.Event {
+func checkEvent(actor audit.Actor, id string, run CheckRun) audit.Event {
 	calls := []map[string]string{}
 	for _, c := range run.Checks {
 		calls = append(calls, map[string]string{"check": c.ID, "call": c.Call, "outcome": string(c.Outcome)})
@@ -393,7 +421,7 @@ func checkEvent(p *auth.Principal, id string, run CheckRun) audit.Event {
 	if run.Status == "failed" {
 		outcome = audit.Failure
 	}
-	e := event(p, "connection.tested", outcome, id, map[string]any{"status": run.Status, "calls": calls})
+	e := event(actor, "connection.tested", outcome, id, map[string]any{"status": run.Status, "calls": calls})
 	e.Category = "api_operation"
 	return e
 }
@@ -415,14 +443,14 @@ func (s *Service) AddCertificate(ctx context.Context, p *auth.Principal, id stri
 		} else if err != nil {
 			return err
 		}
-		return s.log.Append(ctx, tx, event(p, "connection.certificate_created", audit.Success, id, map[string]any{"thumbprint": thumbprint}))
+		return s.log.Append(ctx, tx, event(p.Actor(), "connection.certificate_created", audit.Success, id, map[string]any{"thumbprint": thumbprint}))
 	})
 }
 
 // ActivateCertificate switches to the pending certificate, but only after a
 // successful sign-in with it. The old private key is then erased.
 func (s *Service) ActivateCertificate(ctx context.Context, p *auth.Principal, id string) (CheckRun, error) {
-	c, conn, t, err := s.target(ctx, p, id, "pending")
+	c, conn, t, err := s.target(ctx, p.Tenant, id, "pending")
 	if err != nil {
 		return CheckRun{}, err
 	}
@@ -440,7 +468,7 @@ func (s *Service) ActivateCertificate(ctx context.Context, p *auth.Principal, id
 	details := map[string]any{"thumbprint": thumbprint}
 	if run.Status == "failed" {
 		details["status"] = run.Status
-		if err := s.log.Write(ctx, p.Tenant, event(p, "connection.certificate_activated", audit.Failure, id, details)); err != nil {
+		if err := s.log.Write(ctx, p.Tenant, event(p.Actor(), "connection.certificate_activated", audit.Failure, id, details)); err != nil {
 			return run, err
 		}
 		return run, auth.Invalid(fmt.Sprintf("The new certificate does not work yet, so the current one stays in use. %s", firstProblem(run.Checks)))
@@ -459,7 +487,7 @@ func (s *Service) ActivateCertificate(ctx context.Context, p *auth.Principal, id
 		if err := s.saveRun(ctx, tx, id, &run); err != nil {
 			return err
 		}
-		return s.log.Append(ctx, tx, event(p, "connection.certificate_activated", audit.Success, id, details))
+		return s.log.Append(ctx, tx, event(p.Actor(), "connection.certificate_activated", audit.Success, id, details))
 	})
 	return run, err
 }

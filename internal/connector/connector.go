@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // CredentialKind is a type of credential.
@@ -183,15 +185,28 @@ type Discoverer interface {
 	Discover(ctx context.Context, t Target, emit func(Application) error) (gaps []Gap, err error)
 }
 
-// Gap is something a scan could not read.
+// Gap is something a scan should have read and could not. Any gap makes the scan
+// partial, and a partial scan never marks a record as missing. So do not report
+// a gap for optional details that a connection has no permission for: leave
+// those empty, and let Check say so. Otherwise removals would never be noticed.
+// The text must be written by the connector.
 type Gap struct {
 	Call   string `json:"call"`
 	Reason string `json:"reason"`
 }
 
+// Failure is an error whose text the connector wrote for people. Return one from
+// Discover when an administrator can act on the reason. The text of any other
+// error goes to the server's log only.
+type Failure struct{ Reason string }
+
+func (f *Failure) Error() string { return f.Reason }
+
 // Application is an app registration or service principal found at a provider.
 // Empty optional fields mean "unknown". SourceCall names the request that
-// supplied the record.
+// supplied the record. Emit an application once, with everything known about it:
+// owners, credentials and inferred dependencies left out are taken to be gone if
+// the scan completes.
 type Application struct {
 	Kind            string // app_registration or service_principal
 	ExternalID      string
@@ -226,12 +241,20 @@ type Credential struct {
 }
 
 // Dependency is a link a connector infers. Only a person can confirm one, so
-// there is no way for a connector to say that it is confirmed.
+// there is no way for a connector to say that it is confirmed. List each link
+// once per application: if several facts point to it, name them all in Evidence.
 type Dependency struct {
-	Kind     string // application, service_principal, owner, business_service, secret_location or other
-	Name     string
+	Kind string // one of DependencyKinds
+	Name string
+	// TargetID is the provider's identifier of the other side, if known. For an
+	// application (an app registration) or a service_principal it links the two
+	// records. It also keeps the link recognizable when the name changes.
+	TargetID string
 	Evidence string
 }
+
+// DependencyKinds lists what a dependency can point to.
+var DependencyKinds = []string{"application", "service_principal", "owner", "business_service", "secret_location", "other"}
 
 // ErrCapability means a connector does not offer what was asked.
 var ErrCapability = errors.New("the connector does not support this")
@@ -308,6 +331,17 @@ func (r *Registry) Describe() []Descriptor {
 	return out
 }
 
+// CanDiscover reports whether a connector offers discovery of any kind.
+func (r *Registry) CanDiscover(id string) bool {
+	c, ok := r.Get(id)
+	if !ok {
+		return false
+	}
+	_, ok = c.(Discoverer)
+	d := c.Describe()
+	return ok && slices.ContainsFunc(Kinds, func(k CredentialKind) bool { return d.works(k, Discovery) })
+}
+
 // Discover runs a scan and holds the connector to its declaration: a record it
 // did not say it could supply stops the scan.
 func (r *Registry) Discover(ctx context.Context, id string, t Target, emit func(Application) error) ([]Gap, error) {
@@ -316,36 +350,57 @@ func (r *Registry) Discover(ctx context.Context, id string, t Target, emit func(
 		return nil, fmt.Errorf("unknown connector %q", id)
 	}
 	d := c.Describe()
-	dc, ok := c.(Discoverer)
-	if !ok || !slices.ContainsFunc(Kinds, func(k CredentialKind) bool { return d.works(k, Discovery) }) {
+	if !r.CanDiscover(id) {
 		return nil, fmt.Errorf("%s: discovery: %w", d.Name, ErrCapability)
 	}
-	return dc.Discover(ctx, t, func(a Application) error {
-		if err := checkApplication(d, a); err != nil {
-			return fmt.Errorf("%s returned an invalid record: %w", d.Name, err)
+	var refused error
+	gaps, err := c.(Discoverer).Discover(ctx, t, func(a Application) error {
+		if refused != nil {
+			return refused
 		}
-		return emit(a)
+		if refused = checkApplication(d, a); refused != nil {
+			refused = fmt.Errorf("%s returned an invalid record: %w", d.Name, refused)
+			return refused
+		}
+		refused = emit(a)
+		return refused
 	})
+	if err == nil {
+		err = refused // the connector must not hide it
+	}
+	return gaps, err
 }
 
 func checkApplication(d Descriptor, a Application) error {
 	if a.Kind != "app_registration" && a.Kind != "service_principal" {
 		return fmt.Errorf("unknown application kind %q", a.Kind)
 	}
-	if a.ExternalID == "" || a.SourceCall == "" {
-		return errors.New("application without an identifier or source")
+	if !validID(a.ExternalID) || a.SourceCall == "" {
+		return errors.New("application without a usable identifier or source")
+	}
+	seen := map[string]bool{}
+	twice := func(key ...string) bool {
+		k := strings.Join(key, "\x00")
+		defer func() { seen[k] = true }()
+		return seen[k]
 	}
 	for _, o := range a.Owners {
-		if o.ExternalID == "" || o.SourceCall == "" {
-			return errors.New("owner without an identifier or source")
+		if !validID(o.ExternalID) || o.SourceCall == "" {
+			return errors.New("owner without a usable identifier or source")
+		}
+		if twice("owner", o.ExternalID) {
+			return errors.New("the same owner twice")
 		}
 	}
 	for _, c := range a.Credentials {
 		if !slices.Contains(Kinds, c.Kind) || !d.works(c.Kind, Discovery) {
 			return fmt.Errorf("discovery of %q: %w", c.Kind, ErrCapability)
 		}
-		if c.ExternalID == "" || c.SourceCall == "" {
-			return errors.New("credential without an identifier or source")
+		if !validID(c.ExternalID) || c.SourceCall == "" {
+			return errors.New("credential without a usable identifier or source")
+		}
+		if twice("credential", string(c.Kind), c.ExternalID) {
+			return errors.New("the same credential twice")
 		}
 		if c.Signing != nil && c.Kind != SAMLCertificate {
 			return errors.New("only a SAML certificate can be marked as signing")
@@ -358,8 +413,26 @@ func checkApplication(d Descriptor, a Application) error {
 		if dep.Name == "" || dep.Evidence == "" {
 			return errors.New("dependency without a name or evidence")
 		}
+		if !slices.Contains(DependencyKinds, dep.Kind) {
+			return fmt.Errorf("unknown dependency kind %q", dep.Kind)
+		}
+		key := "id:" + dep.TargetID
+		if dep.TargetID == "" {
+			key = "name:" + dep.Name
+		} else if !validID(dep.TargetID) {
+			return errors.New("dependency with an unusable identifier")
+		}
+		if twice("dependency", dep.Kind, key) {
+			return errors.New("the same dependency twice")
+		}
 	}
 	return nil
+}
+
+// validID accepts what a provider may use as an identifier. Unlike a name, an
+// identifier cannot be cleaned up without changing which record it means.
+func validID(id string) bool {
+	return id != "" && len(id) <= 500 && utf8.ValidString(id) && !strings.ContainsFunc(id, unicode.IsControl)
 }
 
 var guid = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)

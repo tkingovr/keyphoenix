@@ -55,7 +55,7 @@ var (
 
 // Event describes something that happened.
 type Event struct {
-	Category   string // sign_in, user, connection, api_operation, access
+	Category   string // sign_in, user, connection, api_operation, access, discovery, credential
 	Action     string // such as connection.created
 	Outcome    string
 	Actor      Actor
@@ -370,6 +370,15 @@ var (
 
 const redacted = "[redacted]"
 
+// Redact returns s, or a placeholder if s looks like a secret. People paste
+// secrets into names, so use it on free text that Keyphoenix is about to store.
+func Redact(s string) string {
+	if sensitiveValue.MatchString(s) {
+		return redacted
+	}
+	return s
+}
+
 func redact(details []byte) ([]byte, error) {
 	var v any
 	if err := json.Unmarshal(details, &v); err != nil {
@@ -393,9 +402,7 @@ func redact(details []byte) ([]byte, error) {
 			}
 			return v
 		case string:
-			if sensitiveValue.MatchString(v) {
-				return redacted
-			}
+			return Redact(v)
 		}
 		return v
 	}

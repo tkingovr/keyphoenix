@@ -26,6 +26,8 @@ A connector links Keyphoenix to one kind of provider. Connectors are compiled in
 - A connector with an incomplete declaration stops the server from starting.
 - So does one that declares `create`, `rotate` or `revoke` as supported or partial. This release is read-only, and the contract has no method for changes.
 - `Registry.Discover` stops a scan that returns a kind of record the connector did not declare.
+- It also stops one with an unusable identifier, or that lists the same credential, owner or dependency twice for one application.
+- A scan tests the connection first and stops if a required check fails.
 - Settings are identifiers in a fixed format. There is no free-text setting that could hold a secret.
 
 ## Today
@@ -35,12 +37,20 @@ A connector links Keyphoenix to one kind of provider. Connectors are compiled in
 | Microsoft Entra ID | Not built; tests its connection | Read-only | Not built |
 | Demonstration | Supported, with made-up data | Read-only | Not built |
 
-Discovery is available to code through the registry. Nothing stores its results yet.
+Scans save what discovery finds. See [how scans work](architecture.md#scans).
+
+## What discovery promises
+
+- **Emit an application once, complete**, with its owners, credentials and inferred dependencies. After a scan without gaps, whatever was left out is treated as gone.
+- **Report a `Gap` when something that should be readable was not**, such as a page that failed to load. One gap makes the whole scan partial, and then nothing is marked as missing.
+- **Do not report a `Gap` for optional details the connection has no permission for.** It would make every scan partial, so removals would never be noticed. Leave the detail empty, which means unknown, and let `Check` name the missing permission.
+- **Return a `*connector.Failure`** when an administrator can act on the reason. Its text is shown to people. Other errors go to the server's log only.
+- **Set `TargetID` on a dependency** if the provider identifies the other side. It links the two records.
 
 ## Add one
 
 1. Implement `Connector`, and `Discoverer` if it can list credentials.
 2. Reach the provider through `netguard.Client` with fixed host names.
 3. Decode only the fields you need. Never pass on provider error messages.
-4. Return a `Gap` for anything that could not be read.
+4. Follow the promises above about gaps and failures.
 5. Call `connectortest.Run` in its tests, and register it in `cmd/keyphoenix`.

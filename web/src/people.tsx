@@ -88,6 +88,7 @@ export function People() {
 /** What a token can be given besides viewing, in the words of the page. */
 const tokenPermissions: Record<string, string> = {
   'connections.test': 'test connections',
+  'scans.run': 'start scans',
   'audit.read': 'read the audit log',
   'changes.request': 'request changes',
 }

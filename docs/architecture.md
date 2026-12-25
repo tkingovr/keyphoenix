@@ -8,6 +8,7 @@ One Go program serves the API, the web pages and background work. PostgreSQL hol
 | `internal/auth` | People, roles, sessions, API tokens |
 | `internal/connection` | Configured connections and Keyphoenix's own certificates |
 | `internal/connector` | The connector contract; `entra` and `demo` implement it |
+| `internal/scan` | Queues scans, runs discovery and saves the results |
 | `internal/audit` | The tamper-evident log |
 | `internal/store` | Migrations, the two database logins and tenant isolation |
 | `internal/netguard` | The only outgoing HTTP clients |
@@ -30,14 +31,38 @@ One Go program serves the API, the web pages and background work. PostgreSQL hol
 
 **Provider data.** Connectors decode only the fields they need. Graph returns the first characters of each client secret as `hint`; no structure has a place for it. Provider error messages are replaced with Keyphoenix's own text.
 
+## Scans
+
+`scan.Service` adds a row to `scans`; `scan.Runner` claims it, runs the connector and saves what it finds. They share only that table, so the runner can move to a process of its own ([proposal P3](THREAT_MODEL.md#p3-keep-the-entra-key-away-from-the-network)). Today both run in the server.
+
+1. **Test.** The runner tests the connection and keeps the result. A failed test, such as an identity that could write, ends the scan before anything is read.
+2. **Read and save.** Records are saved in batches of 50 applications. Each batch and its audit entries commit together.
+3. **Finish.** Only a scan that read everything marks what it did not see as missing. A scan that lists no applications at all, after earlier ones found some, counts as partial.
+
+| Status | Meaning | Marks records as missing |
+|---|---|---|
+| `completed` | Read everything | Yes |
+| `partial` | Reported a gap | No |
+| `failed` | Stopped early. What it had read is saved | No |
+
+A connection has at most one scan waiting or running. A running scan renews a heartbeat; after five minutes without one, the next runner gives it up. A runner that lost its scan this way, or whose connection was removed, can no longer save anything.
+
+The audit log records each request and result, and each credential that was found, changed, went missing or returned. The first scan that ends well only counts what it found.
+
+To build on it:
+
+- **Start a scan from code** with `scan.Service.Request`. A scheduler passes `audit.System` and treats `scan.ErrActive` as "already under way". Nothing schedules scans yet.
+- **Read the inventory** from the tables below. `missing_since IS NULL` means present at the last complete scan. `last_scan_id` names the scan that last saw a record.
+- **Show names carefully.** Text from a provider is stored as given, except that characters PostgreSQL refuses are replaced, text that looks like a secret is redacted, and it is cut at 500 characters. Whoever displays or exports it must make invisible and direction-changing characters visible.
+
 ## Data model
 
-The tables are in [`internal/store/migrations`](../internal/store/migrations), with comments. The inventory tables exist but stay empty until discovery is built. They fix these rules:
+The tables are in [`internal/store/migrations`](../internal/store/migrations), with comments. They fix these rules:
 
 - **NULL means unknown** wherever a provider may not supply a value. Show it that way.
 - **Every discovered record** has the call it came from and when it was last seen.
 - **`valid_from` is not a creation date.** Entra does not report one for credentials.
-- **Discovered dependencies start as inferred.** The database refuses a confirmed one without the person who confirmed it.
+- **Discovered dependencies start as inferred.** The database refuses a confirmed one without the person who confirmed it. Scans never remove one that a person confirmed, or anything a person entered.
 - **A scan that could not read everything is `partial`.** It must not mark anything as missing.
 - **Risk and renewal status are not stored.** Fixed rules and workflows will supply them.
 

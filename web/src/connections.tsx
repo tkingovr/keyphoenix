@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { api, type Certificate, type Check, type CheckRun, type Connection, type Connector, type Outcome } from './api'
 import { Lifetime } from './lifetime'
+import { Scans } from './scans'
 import { useCan } from './session'
 import { Confirm, Form, Input, Problem, date, dateTime, useAction, useLoad } from './ui'
 
@@ -162,6 +163,9 @@ export function ConnectionPage() {
       )}
       {!active && !works && <section>{testButton}</section>}
       <Problem>{test.error}</Problem>
+
+      {connector.capabilities.some((x) => x.capability === 'discovery' && (x.level === 'supported' || x.level === 'partial'))
+        && <Scans path={path} onFinished={reload} />}
 
       {c.last_check && <Checks run={c.last_check} />}
 

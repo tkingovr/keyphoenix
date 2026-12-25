@@ -79,7 +79,7 @@ func TestDiscoverHoldsConnectorToDeclaration(t *testing.T) {
 	}{
 		{"declared kind", map[Capability]Level{Discovery: Supported}, app(Application{Credentials: []Credential{secret}}), true},
 		{"undeclared kind", map[Capability]Level{Discovery: Supported}, app(Application{Credentials: []Credential{cert}}), false},
-		{"undeclared dependencies", map[Capability]Level{Discovery: Supported}, app(Application{Dependencies: []Dependency{{"other", "n", "e"}}}), false},
+		{"undeclared dependencies", map[Capability]Level{Discovery: Supported}, app(Application{Dependencies: []Dependency{{Kind: "other", Name: "n", Evidence: "e"}}}), false},
 		{"no discovery", nil, app(Application{}), false},
 		{"signing secret", map[Capability]Level{Discovery: Supported}, app(Application{Credentials: []Credential{badSigning}}), false},
 	}

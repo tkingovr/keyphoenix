@@ -20,6 +20,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/auth"
 	"github.com/tkingovr/keyphoenix/internal/connection"
 	"github.com/tkingovr/keyphoenix/internal/connector"
+	"github.com/tkingovr/keyphoenix/internal/scan"
 	"github.com/tkingovr/keyphoenix/internal/store"
 )
 
@@ -31,6 +32,7 @@ type Server struct {
 	DB             *store.DB
 	Auth           *auth.Service
 	Connections    *connection.Service
+	Scans          *scan.Service
 	Registry       *connector.Registry
 	Log            *audit.Log
 	Checkpoints    func() ([]audit.Checkpoint, error)
@@ -80,6 +82,8 @@ var routes = []route{
 	{"PUT", "/connections/{id}", access{perm: auth.ManageConnections}, (*Server).updateConnection},
 	{"DELETE", "/connections/{id}", access{perm: auth.ManageConnections}, (*Server).deleteConnection},
 	{"POST", "/connections/{id}/checks", access{perm: auth.TestConnections}, (*Server).checkConnection},
+	{"GET", "/connections/{id}/scans", access{perm: auth.View}, (*Server).listScans},
+	{"POST", "/connections/{id}/scans", access{perm: auth.RunScans}, (*Server).requestScan},
 	{"GET", "/connections/{id}/certificates/{certificate}", access{perm: auth.View}, (*Server).downloadCertificate},
 	{"POST", "/connections/{id}/certificates", access{perm: auth.ManageConnections}, (*Server).addCertificate},
 	{"POST", "/connections/{id}/certificates/activate", access{perm: auth.ManageConnections}, (*Server).activateCertificate},
@@ -285,7 +289,7 @@ func writeError(w http.ResponseWriter, err error) {
 		ae = &apiError{403, "wrong_setup_token", err.Error()}
 	case errors.Is(err, auth.ErrSetupDone):
 		ae = &apiError{409, "already_set_up", err.Error()}
-	case errors.Is(err, connection.ErrBusy):
+	case errors.Is(err, connection.ErrBusy), errors.Is(err, scan.ErrActive):
 		ae = &apiError{409, "busy", err.Error()}
 	case errors.Is(err, auth.ErrNotFound), errors.Is(err, connection.ErrNotFound):
 		ae = &apiError{404, "not_found", "This no longer exists."}

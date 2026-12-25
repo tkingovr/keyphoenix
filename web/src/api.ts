@@ -3,7 +3,8 @@ export type User = { id: string; username: string; display_name: string; role: R
 export type Session = { user: User; permissions: string[] }
 export type Token = { id: string; name: string; permissions: string[]; created_at: string; expires_at: string; last_used_at: string | null }
 export type Field = { key: string; label: string; help: string; format: 'guid' | 'boolean'; required: boolean; fixed: boolean }
-export type Connector = { id: string; name: string; description: string; demonstration: boolean; uses_certificate: boolean; fields: Field[] }
+export type Capability = { kind: string; capability: string; level: 'supported' | 'partial' | 'guided' | 'unavailable'; reason?: string }
+export type Connector = { id: string; name: string; description: string; demonstration: boolean; uses_certificate: boolean; fields: Field[]; capabilities: Capability[] }
 export type Certificate = { id: string; state: 'active' | 'pending'; thumbprint: string; not_before: string; not_after: string }
 export type Outcome = 'passed' | 'missing_permission' | 'license_required' | 'attention' | 'failed' | 'skipped'
 export type Check = {
@@ -14,6 +15,12 @@ export type CheckRun = { ran_at: string; status: 'connected' | 'limited' | 'fail
 export type Connection = {
   id: string; connector: string; name: string; demonstration: boolean; config: Record<string, string>
   created_at: string; certificates: Certificate[]; last_check: CheckRun | null
+}
+export type Scan = {
+  id: string; status: 'queued' | 'running' | 'completed' | 'partial' | 'failed'
+  requested_at: string; started_at: string | null; finished_at: string | null
+  problem: string | null; gaps: { call: string; reason: string }[]
+  counts: Record<'applications' | 'credentials' | 'new' | 'changed' | 'returned' | 'missing' | 'gaps', number>
 }
 
 export class ApiError extends Error {
