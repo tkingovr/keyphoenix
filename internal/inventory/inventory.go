@@ -284,7 +284,8 @@ var facts = `WITH base AS (
 ), facts AS (SELECT *, ` + levelSQL() + ` AS level FROM judged) `
 
 // The page is chosen first, so that owners and dependencies are read only for it.
-const recordsSQL = `, page AS (SELECT *, row_number() OVER (ORDER BY %[1]s NULLS LAST, id) AS place FROM facts WHERE %[2]s ORDER BY place LIMIT $%[3]d OFFSET $%[4]d)
+// Among equals, what expires soonest comes first.
+const recordsSQL = `, page AS (SELECT *, row_number() OVER (ORDER BY %[1]s NULLS LAST, expires_at NULLS LAST, id) AS place FROM facts WHERE %[2]s ORDER BY place LIMIT $%[3]d OFFSET $%[4]d)
 	SELECT id::text, kind, external_id, name, thumbprint, valid_from, expires_at, signing, environment, source_call, first_seen_at, last_seen_at, missing_since,
 		application_id::text, app_kind, app_external_id, app_id, app_name, managed_by_vendor, attributes, connection_id::text, connection, connector,
 		reasons, level, longer_exists,
