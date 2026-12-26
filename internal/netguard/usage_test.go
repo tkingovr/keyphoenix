@@ -110,7 +110,7 @@ func TestNoOtherClient(t *testing.T) {
 			return err
 		}
 		for _, use := range unguardedUses(fset, name, f) {
-			t.Errorf("%s: use netguard.Client to reach other systems", use)
+			t.Errorf("%s: use internal/netguard to reach other systems", use)
 		}
 		return nil
 	})

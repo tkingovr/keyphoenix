@@ -23,6 +23,23 @@ export type Scan = {
   counts: Record<'applications' | 'credentials' | 'new' | 'changed' | 'returned' | 'missing' | 'gaps', number>
 }
 
+export type Alert = {
+  id: string; kind: 'credential_expiry' | 'certificate_expiry' | 'scan_problem' | 'delivery_problem'
+  subject: string | null; connection_id: string | null; connection_name: string | null; demonstration: boolean
+  credential_id: string | null; credential_kind: 'client_secret' | 'certificate' | 'saml_signing_certificate' | null; credential_name: string | null
+  expires_at: string | null; detail: string; critical: boolean; escalations: number; newer_exists: boolean
+  opened_at: string; acknowledged_at: string | null; acknowledged_by: string | null; resolved_at: string | null
+  resolution: 'credential_removed' | 'connection_removed' | 'expiry_changed' | 'not_signing' | 'out_of_range' | 'over' | null
+}
+export type AlertSettings = { thresholds: number[]; critical_days: number; escalate_hours: number; scan_hours: number }
+export type AlertOverview = AlertSettings & { checked_at: string | null; mail_ready: boolean; channels: number }
+export type Channel = { id: string; kind: 'email' | 'webhook'; name: string; receives: 'all' | 'escalations'; enabled: boolean; label: string; created_at: string }
+export type AlertMessage = {
+  id: string; channel_id: string | null; channel_name: string; channel_kind: Channel['kind']; kind: 'alerts' | 'test'
+  status: 'waiting' | 'sending' | 'sent' | 'failed'; created_at: string; finished_at: string | null; next_attempt_at: string | null
+  failures: number; problem: string | null; alerts: number; escalated: number
+}
+
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
     super(message)

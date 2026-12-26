@@ -34,19 +34,22 @@ const (
 	ReadAudit         Permission = "audit.read"
 	RequestChanges    Permission = "changes.request"
 	ApproveChanges    Permission = "changes.approve"
+	AcknowledgeAlerts Permission = "alerts.acknowledge" // stops an alert from escalating
+	ManageAlerts      Permission = "alerts.manage"
 )
 
 // Roles maps each role to its permissions.
 var Roles = map[string][]Permission{
 	"viewer":   {View},
-	"operator": {View, TestConnections, RunScans, RequestChanges},
-	"approver": {View, ReadAudit, ApproveChanges},
-	"admin":    {View, TestConnections, ManageConnections, RunScans, ManageUsers, ReadAudit, RequestChanges, ApproveChanges},
+	"operator": {View, TestConnections, RunScans, RequestChanges, AcknowledgeAlerts},
+	"approver": {View, ReadAudit, ApproveChanges, AcknowledgeAlerts},
+	"admin": {View, TestConnections, ManageConnections, RunScans, ManageUsers, ReadAudit, RequestChanges, ApproveChanges,
+		AcknowledgeAlerts, ManageAlerts},
 }
 
 // personOnly lists what an API token may never do, whatever its owner's role:
 // these decisions need a signed-in person.
-var personOnly = []Permission{ManageUsers, ManageConnections, ApproveChanges}
+var personOnly = []Permission{ManageUsers, ManageConnections, ApproveChanges, AcknowledgeAlerts, ManageAlerts}
 
 // PersonOnly reports whether a permission can never be given to an API token.
 func PersonOnly(perm Permission) bool { return slices.Contains(personOnly, perm) }

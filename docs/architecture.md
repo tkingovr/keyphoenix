@@ -1,6 +1,6 @@
 # Architecture
 
-One Go program runs as two processes. `keyphoenix serve` answers the API and the web pages. `keyphoenix worker` does everything that signs in to a provider, and listens on no port. They share only the database. PostgreSQL holds the data. The web pages use only the [public API](../internal/httpapi/openapi.yaml).
+One Go program runs as two processes. `keyphoenix serve` answers the API and the web pages. `keyphoenix worker` does everything that connects to another system: it signs in to providers and sends alerts. It listens on no port. They share only the database. PostgreSQL holds the data. The web pages use only the [public API](../internal/httpapi/openapi.yaml).
 
 | Package | Job |
 |---|---|
@@ -9,9 +9,11 @@ One Go program runs as two processes. `keyphoenix serve` answers the API and the
 | `internal/connection` | Configured connections. `Service` is for the server; `Worker` holds Keyphoenix's own keys |
 | `internal/connector` | The connector contract; `entra` and `demo` implement it |
 | `internal/scan` | Queues scans, runs discovery and saves the results |
+| `internal/alert` | Schedules scans, decides which alerts are due and sends them |
+| `internal/safetext` | Makes text that strangers chose safe to read |
 | `internal/audit` | The tamper-evident log |
 | `internal/store` | Migrations, the two database logins and tenant isolation |
-| `internal/netguard` | The only outgoing HTTP clients |
+| `internal/netguard` | The only outgoing clients |
 | `internal/secretbox` | Encryption, data keys and their wrapping |
 | `web` | React pages, built into the program |
 
@@ -25,11 +27,11 @@ One Go program runs as two processes. `keyphoenix serve` answers the API and the
 
 **Two processes.** Only the worker can decrypt the keys that sign in to providers. The server queues work in `connection_jobs` and `scans`, and the worker does it. The server writes the audit entry that names who asked, because the worker cannot verify that; the worker writes the result as "Keyphoenix". A flaw in request handling can therefore queue a test or a scan, but cannot reach a provider key.
 
-**Keys.** Two keys stay outside the database and encrypt only data keys, which are random and stored wrapped in `data_keys`. The worker key wraps the one for connection keys. The master key, which both processes have, wraps those for the audit chain and for signing checkpoints. The server refuses to start if it is given the worker key. Replacing either (`keyphoenix rotate-master-key`, `rotate-worker-key`) rewraps those rows and leaves everything they protect valid. Each connection's private key is encrypted with AES-256-GCM and bound to its tenant, connection and certificate, so a copy in another row cannot be opened. Every encrypted value and audit entry names its data key, so a data key can be replaced later without losing older values. Both could later come from a key service or hardware without changing stored data.
+**Keys.** Two keys stay outside the database and encrypt only data keys, which are random and stored wrapped in `data_keys`. The worker key wraps the one for connection keys. The master key, which both processes have, wraps those for the audit chain, for signing checkpoints and for alert channels. The server refuses to start if it is given the worker key. Replacing either (`keyphoenix rotate-master-key`, `rotate-worker-key`) rewraps those rows and leaves everything they protect valid. Each connection's private key is encrypted with AES-256-GCM and bound to its tenant, connection and certificate, so a copy in another row cannot be opened. Every encrypted value and audit entry names its data key, so a data key can be replaced later without losing older values. Both could later come from a key service or hardware without changing stored data.
 
 **Audit log.** Each tenant has one chain. An entry's hash covers its content, position, tenant and the entry before it, and needs no key. A MAC of that hash uses a key the database holds only in wrapped form, so someone who controls only the database cannot rebuild the chain. Checkpoints kept elsewhere expose removal of the newest entries. Each is signed with Ed25519, so an auditor with the public key, the checkpoints and read access can check the log without any secret. Changes and their audit entries are saved in the same transaction. Someone who has the master key and the database can forge everything that no outside checkpoint covers.
 
-**Outgoing requests.** `netguard` allows named hosts over HTTPS, checks the address after name resolution, and refuses redirects. The Graph client also checks each next-page link before sending its token.
+**Outgoing requests.** `netguard` allows named hosts over HTTPS, checks the address after name resolution, and refuses redirects. The Graph client also checks each next-page link before sending its token. Webhooks go through the same guard, to public addresses only. The operator, not the app, names the mail server and any webhook receiver inside the network.
 
 **Provider data.** Connectors decode only the fields they need. Graph returns the first characters of each client secret as `hint`; no structure has a place for it. Provider error messages are replaced with Keyphoenix's own text.
 
@@ -53,9 +55,35 @@ The audit log records each request and result, and each credential that was foun
 
 To build on it:
 
-- **Start a scan from code** with `scan.Service.Request`. A scheduler passes `audit.System` and treats `scan.ErrActive` as "already under way". Nothing schedules scans yet.
+- **Start a scan from code** with `scan.Service.Request`. A scheduler passes `audit.System` and treats `scan.ErrActive` as "already under way". The alert worker does this.
 - **Read the inventory** from the tables below. `missing_since IS NULL` means present at the last complete scan. `last_scan_id` names the scan that last saw a record.
 - **Show names carefully.** Text from a provider is stored as given, except that characters PostgreSQL refuses are replaced, text that looks like a secret is redacted, and it is cut at 500 characters. Whoever displays or exports it must make invisible and direction-changing characters visible.
+
+## Alerts
+
+`alert.Worker` looks every minute. It starts the scans that are due, compares the inventory with the alerts it has, and queues messages. A second loop sends them. `alert.Service`, in the server, changes settings and shows the result.
+
+There is one open alert for each credential that is inside a threshold, however many messages were sent about it.
+
+| What raises an alert | Critical |
+|---|---|
+| A credential that is present passes a threshold: 90, 60, 30, 14, 7 and 1 days before expiry, and expiry | From 7 days |
+| Keyphoenix's own certificate for a connection does | From 7 days |
+| Two scans of a connection in a row did not read everything | No |
+| Nothing was read from a connection for two scan intervals | Yes |
+| Messages to a channel failed three times in a row | Yes |
+
+Administrators can change the thresholds, the critical one, how often critical alerts repeat, and the time between scans.
+
+- **No duplicates.** A channel hears of an alert once for each threshold and once for each escalation. The primary key of `alert_message_items` enforces it. If several thresholds passed at once, only the tightest counts.
+- **Escalation.** A critical alert is sent again every day until someone takes it on or it is over. Channels can receive only these. A credential that expires escalates at once, even if someone had taken it on.
+- **Taking an alert on** stops the repeats until the next threshold. It never closes the alert.
+- **What ends an alert.** A complete scan no longer sees the credential, its expiry date changes, or another SAML certificate signs. A partial or failed scan ends nothing. A newer credential is mentioned but ends nothing, because nothing proves that it is used.
+- **Old leftovers.** A credential that had expired before Keyphoenix first saw it is reported once and never escalates.
+- **Delivery.** All that is due for a channel shares one message, up to 100 alerts. A message that fails is tried again after 1, 5 and 15 minutes, 1 hour and then every 4 hours, for as long as the channel is on. Meanwhile new alerts gather for the next message. If the worker dies while sending, the message is sent again with the same id.
+- **Schedule.** The first scan starts once a connection's test succeeds. After a scan that did not read everything, one more follows within 15 minutes.
+
+Webhooks follow [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md): `webhook-id`, `webhook-timestamp` and `webhook-signature` headers, with HMAC-SHA256. The body has `type` (`alerts.raised` or `alerts.test`), `timestamp` and `data`, with a `text` for people and a list of `alerts`. Receivers should check the signature, refuse old timestamps and ignore an id that they have seen.
 
 ## Data model
 

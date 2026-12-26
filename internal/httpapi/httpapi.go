@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tkingovr/keyphoenix/internal/alert"
 	"github.com/tkingovr/keyphoenix/internal/audit"
 	"github.com/tkingovr/keyphoenix/internal/auth"
 	"github.com/tkingovr/keyphoenix/internal/connection"
@@ -33,6 +34,7 @@ type Server struct {
 	Auth           *auth.Service
 	Connections    *connection.Service
 	Scans          *scan.Service
+	Alerts         *alert.Service
 	Registry       *connector.Registry
 	Log            *audit.Log
 	Checkpoints    func() ([]audit.Checkpoint, error)
@@ -87,6 +89,16 @@ var routes = []route{
 	{"GET", "/connections/{id}/certificates/{certificate}", access{perm: auth.View}, (*Server).downloadCertificate},
 	{"POST", "/connections/{id}/certificates", access{perm: auth.ManageConnections}, (*Server).addCertificate},
 	{"POST", "/connections/{id}/certificates/activate", access{perm: auth.ManageConnections}, (*Server).activateCertificate},
+	{"GET", "/alerts", access{perm: auth.View}, (*Server).listAlerts},
+	{"POST", "/alerts/{id}/acknowledgement", access{perm: auth.AcknowledgeAlerts}, (*Server).acknowledgeAlert},
+	{"GET", "/alerts/settings", access{perm: auth.View}, (*Server).alertSettings},
+	{"PUT", "/alerts/settings", access{perm: auth.ManageAlerts}, (*Server).saveAlertSettings},
+	{"GET", "/alerts/messages", access{perm: auth.View}, (*Server).listMessages},
+	{"GET", "/alerts/channels", access{perm: auth.ManageAlerts}, (*Server).listChannels},
+	{"POST", "/alerts/channels", access{perm: auth.ManageAlerts}, (*Server).createChannel},
+	{"PUT", "/alerts/channels/{id}", access{perm: auth.ManageAlerts}, (*Server).updateChannel},
+	{"DELETE", "/alerts/channels/{id}", access{perm: auth.ManageAlerts}, (*Server).deleteChannel},
+	{"POST", "/alerts/channels/{id}/tests", access{perm: auth.ManageAlerts}, (*Server).testChannel},
 	{"GET", "/audit/events", access{perm: auth.ReadAudit}, (*Server).listEvents},
 	{"GET", "/audit/verification", access{perm: auth.ReadAudit}, (*Server).verifyAudit},
 	{"GET", "/audit/checkpoint", access{perm: auth.ReadAudit}, (*Server).checkpoint},
@@ -289,7 +301,7 @@ func writeError(w http.ResponseWriter, err error) {
 		ae = &apiError{403, "wrong_setup_token", err.Error()}
 	case errors.Is(err, auth.ErrSetupDone):
 		ae = &apiError{409, "already_set_up", err.Error()}
-	case errors.Is(err, connection.ErrBusy), errors.Is(err, scan.ErrActive):
+	case errors.Is(err, connection.ErrBusy), errors.Is(err, scan.ErrActive), errors.Is(err, alert.ErrTestWaiting):
 		ae = &apiError{409, "busy", err.Error()}
 	case errors.Is(err, connection.ErrWorker):
 		ae = &apiError{503, "worker_unavailable", err.Error()}

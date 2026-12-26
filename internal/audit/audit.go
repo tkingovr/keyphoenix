@@ -55,7 +55,7 @@ var (
 
 // Event describes something that happened.
 type Event struct {
-	Category   string // sign_in, user, connection, api_operation, access, discovery, credential
+	Category   string // sign_in, user, connection, api_operation, access, discovery, credential, alert
 	Action     string // such as connection.created
 	Outcome    string
 	Actor      Actor

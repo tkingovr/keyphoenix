@@ -250,6 +250,104 @@ paths:
       responses:
         '200': {description: The certificate, content: {application/x-pem-file: {schema: {type: string}}}}
         default: {$ref: '#/components/responses/Error'}
+  /alerts:
+    get:
+      summary: List alerts
+      description: >-
+        Open alerts come most urgent first, resolved ones newest first. There is
+        one open alert for each credential, however many messages were sent about it.
+      x-permission: "view"
+      parameters:
+        - {name: state, in: query, schema: {type: string, enum: [open, resolved], default: open}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AlertList'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /alerts/{id}/acknowledgement:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Acknowledge an alert
+      description: >-
+        Stops it from escalating until the next threshold or expiry. It stays
+        open until the credential is gone.
+      x-permission: "alerts.acknowledge, person"
+      responses:
+        '204': {description: Done}
+        default: {$ref: '#/components/responses/Error'}
+  /alerts/settings:
+    get:
+      summary: Read when alerts are raised, and whether the worker is watching
+      x-permission: "view"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AlertOverview'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      summary: Change when alerts are raised
+      x-permission: "alerts.manage, person"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AlertSettings'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AlertOverview'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /alerts/messages:
+    get:
+      summary: List the messages that were sent or still wait, newest first
+      x-permission: "view"
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/MessageList'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /alerts/channels:
+    get:
+      summary: List where alerts go
+      x-permission: "alerts.manage, person"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ChannelList'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Add an email address or webhook
+      description: >-
+        The address is stored encrypted. For a webhook, only its host is ever
+        shown again. The answer has the secret that signs its messages, once.
+      x-permission: "alerts.manage, person"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewChannel'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CreatedChannel'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /alerts/channels/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    put:
+      summary: Change a channel
+      description: >-
+        The address cannot change. Add another channel instead. Turning a
+        channel off drops what it was not sent yet.
+      x-permission: "alerts.manage, person"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ChannelChange'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Channel'}}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      summary: Remove a channel
+      x-permission: "alerts.manage, person"
+      responses:
+        '204': {description: Done}
+        default: {$ref: '#/components/responses/Error'}
+  /alerts/channels/{id}/tests:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Send a test message
+      description: >-
+        Queues the message and returns at once. Read the messages to see how it
+        went. Answers 409 while an earlier test is under way.
+      x-permission: "alerts.manage, person"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Message'}}}}
+        default: {$ref: '#/components/responses/Error'}
   /audit/events:
     get:
       summary: List audit events, newest first
@@ -516,6 +614,108 @@ components:
       type: object
       properties:
         scans: {type: array, items: {$ref: '#/components/schemas/Scan'}}
+    Alert:
+      type: object
+      properties:
+        id: {type: string}
+        kind:
+          type: string
+          enum: [credential_expiry, certificate_expiry, scan_problem, delivery_problem]
+          description: >-
+            certificate_expiry is about Keyphoenix's own certificate. The last
+            two are about what would keep Keyphoenix from warning you.
+        subject: {type: [string, "null"], description: "Name of the application, connection or channel. Text from a provider can contain invisible characters."}
+        connection_id: {type: [string, "null"]}
+        connection_name: {type: [string, "null"]}
+        demonstration: {type: boolean, description: It is about made-up data.}
+        credential_id: {type: [string, "null"]}
+        credential_kind: {type: [string, "null"], enum: [client_secret, certificate, saml_signing_certificate, null]}
+        credential_name: {type: [string, "null"]}
+        expires_at: {type: [string, "null"], format: date-time}
+        detail: {type: string}
+        critical: {type: boolean}
+        escalations: {type: integer, description: How often it was escalated.}
+        newer_exists: {type: boolean, description: The application has a longer-lasting credential of the same kind. That does not prove that anything uses it.}
+        opened_at: {type: string, format: date-time}
+        acknowledged_at: {type: [string, "null"], format: date-time}
+        acknowledged_by: {type: [string, "null"]}
+        resolved_at: {type: [string, "null"], format: date-time}
+        resolution: {type: [string, "null"], enum: [credential_removed, connection_removed, expiry_changed, not_signing, out_of_range, over, null]}
+    AlertList:
+      type: object
+      properties:
+        alerts: {type: array, items: {$ref: '#/components/schemas/Alert'}}
+        total: {type: integer}
+    AlertSettings:
+      type: object
+      required: [thresholds, critical_days, escalate_hours, scan_hours]
+      properties:
+        thresholds: {type: array, minItems: 1, maxItems: 12, items: {type: integer, minimum: 1, maximum: 730}, description: Days before expiry. Expiry itself always raises an alert.}
+        critical_days: {type: integer, description: The threshold from which alerts are critical. 0 means only at expiry.}
+        escalate_hours: {type: integer, minimum: 1, maximum: 168, description: How often a critical alert is sent again until someone acknowledges it.}
+        scan_hours: {type: integer, minimum: 0, maximum: 168, description: Time between scheduled scans. 0 turns them off.}
+    AlertOverview:
+      allOf:
+        - {$ref: '#/components/schemas/AlertSettings'}
+        - type: object
+          properties:
+            checked_at: {type: [string, "null"], format: date-time, description: When the worker last looked for due alerts. It looks every minute.}
+            mail_ready: {type: boolean, description: Whether the operator set up a mail server.}
+            channels: {type: integer, description: "How many channels are on. With 0, alerts appear only in Keyphoenix."}
+    Channel:
+      type: object
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [email, webhook]}
+        name: {type: string}
+        receives: {type: string, enum: [all, escalations]}
+        enabled: {type: boolean}
+        label: {type: string, description: "The email address, or only the host of a webhook."}
+        created_at: {type: string, format: date-time}
+    ChannelList:
+      type: object
+      properties:
+        channels: {type: array, items: {$ref: '#/components/schemas/Channel'}}
+    NewChannel:
+      type: object
+      required: [kind, name, address, receives]
+      properties:
+        kind: {type: string, enum: [email, webhook]}
+        name: {type: string}
+        address: {type: string, description: "An email address, or an https address."}
+        receives: {type: string, enum: [all, escalations]}
+    CreatedChannel:
+      type: object
+      properties:
+        channel: {$ref: '#/components/schemas/Channel'}
+        signing_secret: {type: string, description: "For a webhook. Checks signatures as the Standard Webhooks specification describes."}
+    ChannelChange:
+      type: object
+      required: [name, receives, enabled]
+      properties:
+        name: {type: string}
+        receives: {type: string, enum: [all, escalations]}
+        enabled: {type: boolean}
+    Message:
+      type: object
+      properties:
+        id: {type: string}
+        channel_id: {type: [string, "null"]}
+        channel_name: {type: string}
+        channel_kind: {type: string, enum: [email, webhook]}
+        kind: {type: string, enum: [alerts, test]}
+        status: {type: string, enum: [waiting, sending, sent, failed], description: "Only a test can end as failed. Other messages are tried again until they arrive."}
+        created_at: {type: string, format: date-time}
+        finished_at: {type: [string, "null"], format: date-time}
+        next_attempt_at: {type: [string, "null"], format: date-time}
+        failures: {type: integer}
+        problem: {type: [string, "null"], description: Why the last attempt failed.}
+        alerts: {type: integer}
+        escalated: {type: integer}
+    MessageList:
+      type: object
+      properties:
+        messages: {type: array, items: {$ref: '#/components/schemas/Message'}}
     Event:
       type: object
       properties:

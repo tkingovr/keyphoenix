@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tkingovr/keyphoenix/internal/alert"
 	"github.com/tkingovr/keyphoenix/internal/audit"
 	"github.com/tkingovr/keyphoenix/internal/auth"
 	"github.com/tkingovr/keyphoenix/internal/config"
@@ -34,7 +35,7 @@ import (
 const usage = `Usage: keyphoenix [command]
 
   serve               run the web server (default)
-  worker              run scans and connection tests; needs the worker key
+  worker              run scans, connection tests and alerts; needs the worker key
   migrate             bring the database up to date; needs the login that owns the tables
   genkey              print a new master key or worker key
   rotate-master-key   replace the master key; stop the server and the worker first
@@ -93,6 +94,8 @@ type app struct {
 	cfg config.Config
 	db  *store.DB
 	log *audit.Log
+	// channels encrypts where alerts go.
+	channels *secretbox.Keyring
 }
 
 func open(ctx context.Context) (*app, error) {
@@ -105,13 +108,14 @@ func open(ctx context.Context) (*app, error) {
 		return nil, err
 	}
 	a := &app{cfg: cfg, db: db}
-	var rings [2]*secretbox.Keyring
-	for i, purpose := range []string{secretbox.AuditChain, secretbox.AuditCheckpoints} {
+	var rings [3]*secretbox.Keyring
+	for i, purpose := range []string{secretbox.AuditChain, secretbox.AuditCheckpoints, secretbox.AlertChannels} {
 		if rings[i], err = db.Keyring(ctx, cfg.MasterKey, purpose); err != nil {
 			db.Close()
 			return nil, err
 		}
 	}
+	a.channels = rings[2]
 	if a.log, err = audit.New(db, rings[0], rings[1]); err != nil {
 		db.Close()
 		return nil, err
@@ -176,9 +180,14 @@ func registry() (*connector.Registry, error) {
 	return connector.NewRegistry(entra.New(), demo.Connector{})
 }
 
-// work runs everything that signs in to providers. It listens on no port, and
+// work runs everything that signs in to providers or sends alerts, so that the
+// server connects to nothing but the database. It listens on no port, and
 // is the only long-running process with the key that opens connection keys.
 func work(ctx context.Context) error {
+	delivery, err := config.LoadAlerts(os.Getenv)
+	if err != nil {
+		return err
+	}
 	a, keys, err := openWorker(ctx)
 	if err != nil {
 		return err
@@ -192,10 +201,15 @@ func work(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	slog.Info("worker ready")
+	alerts, err := alert.NewWorker(a.db, a.log, a.channels, registry, delivery, a.cfg.PublicURL.Scheme+"://"+a.cfg.PublicURL.Host)
+	if err != nil {
+		return err
+	}
+	slog.Info("worker ready", "mail_server", delivery.Mail != nil)
 	var wg sync.WaitGroup
 	wg.Go(func() { connections.Run(ctx) })
 	wg.Go(func() { scan.NewRunner(a.db, a.log, registry, connections).Run(ctx) })
+	wg.Go(func() { alerts.Run(ctx) })
 	wg.Wait() // running work is recorded as stopped before the database closes
 	return nil
 }
@@ -250,8 +264,12 @@ func serve(ctx context.Context) error {
 	} else if needs && !accounts.SetupEnabled() {
 		slog.Warn("nobody can sign in yet: set KEYPHOENIX_SETUP_TOKEN and restart to create the first administrator")
 	}
+	alerts, err := alert.New(db, log, a.channels)
+	if err != nil {
+		return err
+	}
 	checkpoints := checkpointFile(cfg.CheckpointFile)
-	handler, err := (&httpapi.Server{DB: db, Auth: accounts, Connections: connections, Scans: scan.New(db, log, registry), Registry: registry, Log: log,
+	handler, err := (&httpapi.Server{DB: db, Auth: accounts, Connections: connections, Scans: scan.New(db, log, registry), Alerts: alerts, Registry: registry, Log: log,
 		Checkpoints: checkpoints.read, Pages: web.Pages(), SecureCookies: cfg.SecureCookies(),
 		PublicOrigin: cfg.PublicURL.Scheme + "://" + cfg.PublicURL.Host, TrustedProxies: cfg.TrustedProxies}).Handler()
 	if err != nil {

@@ -41,7 +41,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-  # Signs in to providers: runs scans and connection tests. It alone has the
+  # Signs in to providers and sends alerts. It alone has the
   # worker key, and nothing can connect to it.
   worker:
     image: keyphoenix:local
@@ -54,7 +54,16 @@ services:
       KEYPHOENIX_DATABASE_URL_FILE: /run/secrets/database_url
       KEYPHOENIX_MASTER_KEY_FILE: /run/secrets/master_key
       KEYPHOENIX_WORKER_KEY_FILE: /run/secrets/worker_key
-    secrets: [database_url, master_key, worker_key]
+      KEYPHOENIX_PUBLIC_URL: ${KEYPHOENIX_PUBLIC_URL:-http://localhost:8080}
+      # Delivery of alerts; see docs/install.md. Put these in a .env file, and
+      # the password in secrets/smtp_password.
+      KEYPHOENIX_SMTP_ADDRESS: ${KEYPHOENIX_SMTP_ADDRESS:-}
+      KEYPHOENIX_SMTP_TLS: ${KEYPHOENIX_SMTP_TLS:-}
+      KEYPHOENIX_SMTP_FROM: ${KEYPHOENIX_SMTP_FROM:-}
+      KEYPHOENIX_SMTP_USERNAME: ${KEYPHOENIX_SMTP_USERNAME:-}
+      KEYPHOENIX_SMTP_PASSWORD_FILE: ${KEYPHOENIX_SMTP_USERNAME:+/run/secrets/smtp_password}
+      KEYPHOENIX_WEBHOOK_INSIDE_HOSTS: ${KEYPHOENIX_WEBHOOK_INSIDE_HOSTS:-}
+    secrets: [database_url, master_key, worker_key, smtp_password]
     healthcheck:
       test: [CMD, /keyphoenix, healthcheck, worker]
       interval: 30s
@@ -87,6 +96,7 @@ secrets:
   master_key: {file: ./secrets/master_key}
   worker_key: {file: ./secrets/worker_key}
   setup_token: {file: ./secrets/setup_token}
+  smtp_password: {file: ./secrets/smtp_password}
 volumes:
   database:
   checkpoints:

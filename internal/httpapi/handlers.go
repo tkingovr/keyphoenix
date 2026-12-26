@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/tkingovr/keyphoenix/internal/alert"
 	"github.com/tkingovr/keyphoenix/internal/auth"
 	"github.com/tkingovr/keyphoenix/internal/connection"
 )
@@ -235,6 +236,99 @@ func (s *Server) activateCertificate(r *request) (any, error) {
 		return nil, err
 	}
 	return s.getConnection(r)
+}
+
+func page(r *request) (limit, offset int, err error) {
+	l, err := queryInt(r, "limit", 50, 1, 200)
+	if err != nil {
+		return 0, 0, err
+	}
+	o, err := queryInt(r, "offset", 0, 0, 1<<31-1)
+	return int(l), int(o), err
+}
+
+func (s *Server) listAlerts(r *request) (any, error) {
+	limit, offset, err := page(r)
+	if err != nil {
+		return nil, err
+	}
+	state := r.URL.Query().Get("state")
+	if state != "" && state != "open" && state != "resolved" {
+		return nil, auth.Invalid("state must be open or resolved.")
+	}
+	list, total, err := s.Alerts.List(r.Context(), r.principal.Tenant, state == "resolved", limit, offset)
+	return map[string]any{"alerts": list, "total": total}, err
+}
+
+func (s *Server) acknowledgeAlert(r *request) (any, error) {
+	return nil, s.Alerts.Acknowledge(r.Context(), r.principal, r.PathValue("id"))
+}
+
+func (s *Server) alertSettings(r *request) (any, error) {
+	return s.Alerts.Overview(r.Context(), r.principal.Tenant)
+}
+
+func (s *Server) saveAlertSettings(r *request) (any, error) {
+	in, err := decode[alert.Settings](r)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Alerts.SaveSettings(r.Context(), r.principal, in); err != nil {
+		return nil, err
+	}
+	return s.alertSettings(r)
+}
+
+func (s *Server) listMessages(r *request) (any, error) {
+	limit, offset, err := page(r)
+	if err != nil {
+		return nil, err
+	}
+	list, err := s.Alerts.Messages(r.Context(), r.principal.Tenant, limit, offset)
+	return map[string]any{"messages": list}, err
+}
+
+func (s *Server) listChannels(r *request) (any, error) {
+	list, err := s.Alerts.Channels(r.Context(), r.principal.Tenant)
+	return map[string]any{"channels": list}, err
+}
+
+func (s *Server) createChannel(r *request) (any, error) {
+	in, err := decode[struct {
+		Kind     string `json:"kind"`
+		Name     string `json:"name"`
+		Address  string `json:"address"`
+		Receives string `json:"receives"`
+	}](r)
+	if err != nil {
+		return nil, err
+	}
+	c, secret, err := s.Alerts.CreateChannel(r.Context(), r.principal, in.Kind, in.Name, in.Address, in.Receives)
+	out := map[string]any{"channel": c}
+	if secret != "" {
+		out["signing_secret"] = secret
+	}
+	return out, err
+}
+
+func (s *Server) updateChannel(r *request) (any, error) {
+	in, err := decode[struct {
+		Name     string `json:"name"`
+		Receives string `json:"receives"`
+		Enabled  bool   `json:"enabled"`
+	}](r)
+	if err != nil {
+		return nil, err
+	}
+	return s.Alerts.UpdateChannel(r.Context(), r.principal, r.PathValue("id"), in.Name, in.Receives, in.Enabled)
+}
+
+func (s *Server) deleteChannel(r *request) (any, error) {
+	return nil, s.Alerts.DeleteChannel(r.Context(), r.principal, r.PathValue("id"))
+}
+
+func (s *Server) testChannel(r *request) (any, error) {
+	return s.Alerts.TestChannel(r.Context(), r.principal, r.PathValue("id"))
 }
 
 func (s *Server) listEvents(r *request) (any, error) {
