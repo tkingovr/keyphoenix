@@ -14,19 +14,24 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tkingovr/keyphoenix/internal/connector"
 	"github.com/tkingovr/keyphoenix/internal/netguard"
 )
 
 // Connector is the Microsoft Entra connector.
-type Connector struct{ http *http.Client }
+type Connector struct {
+	http *http.Client
+	// wait is replaced in tests.
+	wait func(context.Context, time.Duration) error
+}
 
 // New returns a connector that can reach only Microsoft's sign-in and Graph hosts.
-func New() *Connector { return &Connector{netguard.Client(loginHost, graphHost)} }
+func New() *Connector { return NewWithClient(netguard.Client(loginHost, graphHost)) }
 
 // NewWithClient returns a connector that uses client, for tests.
-func NewWithClient(client *http.Client) *Connector { return &Connector{client} }
+func NewWithClient(client *http.Client) *Connector { return &Connector{client, sleep} }
 
 // Describe implements connector.Connector.
 func (*Connector) Describe() connector.Descriptor {
@@ -46,9 +51,16 @@ func (*Connector) Describe() connector.Descriptor {
 	}
 	for _, k := range connector.Kinds {
 		for _, c := range connector.Capabilities {
-			s := connector.Support{Kind: k, Capability: c, Level: connector.Unavailable, Reason: "Not built yet. This release only tests the connection."}
-			if c.Writes() {
-				s.Reason = "This release is read-only."
+			s := connector.Support{Kind: k, Capability: c, Level: connector.Supported}
+			switch {
+			case c.Writes():
+				s.Level, s.Reason = connector.Unavailable, "This release is read-only."
+			case c == connector.Metadata:
+				s.Level, s.Reason = connector.Partial, "Entra does not say when a credential was created, who created it or where it is stored."
+			case c == connector.Dependencies:
+				s.Level, s.Reason = connector.Partial, "Inferred from the access granted in Entra. Entra does not know which systems use a credential."
+			case c == connector.Health:
+				s.Level, s.Reason = connector.Unavailable, "Arrives with the renewal workflow."
 			}
 			d.Capabilities = append(d.Capabilities, s)
 		}
@@ -64,10 +76,13 @@ const (
 )
 
 // Permissions this connector can make use of. Any other is more than it needs.
-var usefulPermissions = []string{"Application.Read.All", "Directory.Read.All", "User.Read.All", "AuditLog.Read.All", "Policy.Read.All", rolesPermission}
+var usefulPermissions = []string{"Application.Read.All", grantsPermission, "User.Read.All", "AuditLog.Read.All", "Policy.Read.All", rolesPermission}
 
 // rolesPermission lets Keyphoenix see whether it was given an Entra role.
 const rolesPermission = "RoleManagement.Read.Directory"
+
+// grantsPermission lets Keyphoenix see what applications may do on behalf of people.
+const grantsPermission = "Directory.Read.All"
 
 // readOnly matches names such as Application.Read.All and User.ReadBasic.All, but
 // not Application.ReadWrite.All or Mail.Send.
@@ -90,10 +105,10 @@ func probes(clientID string, preview bool) []probe {
 	list := []probe{
 		{Check: connector.Check{ID: "applications", Name: "App registrations", Purpose: "Lists app registrations with the expiry dates of their secrets and certificates.",
 			Call: "GET /applications", Permission: read, Required: true, DocsURL: docs + "application-list"},
-			address: v1 + "/applications?$select=id,appId,displayName,createdDateTime,keyCredentials,passwordCredentials&$top=1"},
+			address: v1 + "/applications?$select=" + applicationFields + "&$top=1"},
 		{Check: connector.Check{ID: "service_principals", Name: "Enterprise applications", Purpose: "Lists enterprise applications and their SAML signing certificates.",
 			Call: "GET /servicePrincipals", Permission: read, Required: true, DocsURL: docs + "serviceprincipal-list"},
-			address: v1 + "/servicePrincipals?$select=id,appId,displayName,servicePrincipalType,appOwnerOrganizationId,preferredSingleSignOnMode,preferredTokenSigningKeyThumbprint,keyCredentials,passwordCredentials&$top=1"},
+			address: v1 + "/servicePrincipals?$select=" + principalFields + "&$top=1"},
 		{Check: connector.Check{ID: "application_owners", Name: "Owners of app registrations", Purpose: "Shows who is responsible for an app registration.",
 			Call: "GET /applications/{id}/owners", Permission: read, Required: true, DocsURL: docs + "application-list-owners"},
 			address: v1 + "/applications" + self + "/owners?$select=id,displayName"},
@@ -118,8 +133,8 @@ func probes(clientID string, preview bool) []probe {
 			Call: "GET /users", Permission: "User.Read.All", DocsURL: docs + "user-list"},
 			address: v1 + "/users?$select=id&$top=1"},
 		{Check: connector.Check{ID: "delegated_permissions", Name: "Delegated permissions", Purpose: "Shows what an application may do on behalf of people.",
-			Call: "GET /servicePrincipals/{id}/oauth2PermissionGrants", Permission: "Directory.Read.All", DocsURL: docs + "serviceprincipal-list-oauth2permissiongrants"},
-			address: v1 + "/servicePrincipals" + self + "/oauth2PermissionGrants?$top=1"},
+			Call: "GET /oauth2PermissionGrants", Permission: grantsPermission, DocsURL: docs + "oauth2permissiongrant-list"},
+			address: v1 + "/oauth2PermissionGrants"},
 		{Check: connector.Check{ID: "sign_ins", Name: "Sign-in history", Purpose: "Shows whether people still use an application. Needs an Entra ID P1 or P2 license.",
 			Call: "GET /auditLogs/signIns", Permission: "AuditLog.Read.All", DocsURL: docs + "signin-list"},
 			address: v1 + "/auditLogs/signIns?$top=1"},
