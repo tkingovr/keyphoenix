@@ -2,14 +2,14 @@
 
 Open-source, self-hosted lifecycle management for application credentials. The first release has one job: find the secrets and SAML certificates in a Microsoft Entra tenant, warn before they expire, show what depends on them, and guide an administrator through safe renewal.
 
-**Status: early development.** The foundation works, and scans save what a connector finds. Only the demonstration connector finds anything so far. Alerts and renewals do not exist yet.
+**Status: early development.** The foundation works, and scans save what a connector finds. Scanning a Microsoft Entra tenant is built, but tested only against a simulator. Alerts and renewals do not exist yet.
 
 | Works now | Not built yet |
 |---|---|
-| Sign-in, four roles, API tokens | Finding credentials in Entra |
-| Read-only connection to Entra, with a test of every call Keyphoenix will need | Expiry alerts |
-| Demonstration connector with made-up data | Pages to search and export the inventory |
-| Scans that fill the inventory and notice changes | Dependencies, renewal and verification |
+| Sign-in, four roles, API tokens | Renewal and verification |
+| Read-only connection to Entra, with a test of every call | Expiry alerts |
+| Scans that find applications, secrets, certificates, owners and granted access in Entra | Pages to search and export the inventory |
+| Demonstration connector with made-up data | A map of dependencies |
 | Tamper-evident audit log; provider keys kept out of the web server | Optional AI assistant, reports |
 
 The Entra connection follows Microsoft's documentation and is tested against a simulator. **It has not been proven against a real tenant.** [docs/entra-graph-calls.md](docs/entra-graph-calls.md) tracks this call by call.

@@ -490,11 +490,35 @@ func TestEntraConnectionFromStartToFinish(t *testing.T) {
 		t.Error("invalid setting accepted")
 	}
 
+	// Scan the tenant. The second scan has less access and finds a new secret.
+	scanNow := func(want string, credentials float64) {
+		t.Helper()
+		admin.must("POST", path+"/scans", nil)
+		if ran, err := e.runner.RunNext(context.Background()); err != nil || !ran {
+			t.Fatal(ran, err)
+		}
+		last := admin.must("GET", path+"/scans?limit=1", nil)["scans"].([]any)[0].(m)
+		if last["status"] != want || last["counts"].(m)["credentials"] != credentials {
+			t.Errorf("scan: %v", last)
+		}
+	}
+	e.sim.Permissions = []string{"Application.Read.All", "Directory.Read.All", "User.Read.All"}
+	scanNow("completed", 4)
+	e.sim.Permissions = []string{"Application.Read.All"}
+	e.sim.Directory = entrasim.Example()
+	app := e.sim.Directory.Applications[0]
+	app["passwordCredentials"] = append(app["passwordCredentials"].([]entrasim.Object), entrasim.Object{
+		"keyId": "b0000000-0000-4000-8000-000000000099", "hint": entrasim.SecretHint, "displayName": "second", "endDateTime": "2028-01-01T00:00:00Z"})
+	scanNow("completed", 5)
+	e.sim.Permissions = []string{"Application.Read.All", "Application.ReadWrite.All"}
+	scanNow("failed", 0) // an identity that can write is refused before anything is read
+	e.sim.Permissions = []string{"Application.Read.All"}
+
 	// Nothing private may be in the database, the log output or an API answer.
 	stored := e.dump()
 	answers := fmt.Sprint(admin.must("GET", "/audit/events?limit=500", nil), admin.must("GET", path, nil))
 	cookies, _ := url.Parse(e.url)
-	private := []string{"CANARY", password, setupToken, "PRIVATE KEY", script.token, admin.http.Jar.Cookies(cookies)[0].Value}
+	private := []string{"CANARY", `"` + entrasim.SecretHint, "\t" + entrasim.SecretHint, password, setupToken, "PRIVATE KEY", script.token, admin.http.Jar.Cookies(cookies)[0].Value}
 	for name, text := range map[string]string{"database": stored, "log output": logs.String(), "API answers": answers} {
 		for _, p := range private {
 			if strings.Contains(text, p) {
@@ -504,6 +528,11 @@ func TestEntraConnectionFromStartToFinish(t *testing.T) {
 	}
 	if !strings.Contains(stored, "connection.tested") || !strings.Contains(logs.String(), "/checks") {
 		t.Error("the search did not cover the database and log output")
+	}
+	for _, found := range []string{entrasim.PayrollApp, "b0000000-0000-4000-8000-000000000099", "DA20FCA696C4F83E8A9AED59BE33368ED421F3C1", "credential.found"} {
+		if !strings.Contains(stored, found) {
+			t.Errorf("the scan did not save %s", found)
+		}
 	}
 	if strings.Contains(stored, `"hint"`) {
 		t.Error("the database contains a secret hint")
@@ -577,12 +606,6 @@ func TestScanThroughTheAPI(t *testing.T) {
 	}
 	if status, _ := admin.call("GET", fill("/connections/{id}/scans"), nil); status != 404 {
 		t.Errorf("scans of an unknown connection: %d", status)
-	}
-	admin.must("DELETE", path, nil)
-
-	path = "/connections/" + admin.must("POST", "/connections", m{"connector": "entra", "name": "Real", "config": m{"tenant_id": tenantID, "client_id": clientID}})["id"].(string)
-	if status, _ := admin.call("POST", path+"/scans", nil); status != 422 {
-		t.Errorf("scan with a connector that cannot discover: %d", status)
 	}
 }
 
