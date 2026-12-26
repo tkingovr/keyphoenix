@@ -69,7 +69,7 @@ func TestWrapKey(t *testing.T) {
 	if got, err := UnwrapKey(master, ConnectionKeys, id, wrapped); err != nil || !bytes.Equal(got, key) {
 		t.Fatal("unwrap", err)
 	}
-	if _, err := UnwrapKey(NewKey(), ConnectionKeys, id, wrapped); err != ErrMasterKey {
+	if _, err := UnwrapKey(NewKey(), ConnectionKeys, id, wrapped); err != ErrWorkerKey {
 		t.Errorf("another master key: %v", err)
 	}
 	if _, err := UnwrapKey(master, AuditChain, id, wrapped); err == nil {

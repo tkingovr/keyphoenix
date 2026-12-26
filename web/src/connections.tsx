@@ -161,7 +161,13 @@ export function ConnectionPage() {
           </ol>
         </section>
       )}
-      {!active && !works && <section>{testButton}</section>}
+      {!active && !works && (
+        <section>
+          {connector.uses_certificate
+            ? <p>Keyphoenix is still creating its certificate for this connection. Reload the page in a moment. If nothing changes, check that the Keyphoenix worker is running.</p>
+            : testButton}
+        </section>
+      )}
       <Problem>{test.error}</Problem>
 
       {connector.capabilities.some((x) => x.capability === 'discovery' && (x.level === 'supported' || x.level === 'partial'))

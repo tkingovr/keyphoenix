@@ -84,7 +84,7 @@ func start(t *testing.T, connectorID string) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connections, err := connection.New(db, log, storetest.Keyring(t, db, secretbox.ConnectionKeys), registry)
+	connections, err := connection.NewWorker(db, log, storetest.Keyring(t, db, secretbox.ConnectionKeys), registry)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,8 +19,11 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/store"
 )
 
-// MasterKey is the key every test database is created with.
-var MasterKey = []byte("0123456789abcdef0123456789abcdef")
+// MasterKey and WorkerKey are the keys every test database is created with.
+var (
+	MasterKey = []byte("0123456789abcdef0123456789abcdef")
+	WorkerKey = []byte("fedcba9876543210fedcba9876543210")
+)
 
 // URL creates a database that is dropped when the test ends, and returns its
 // address. It needs KEYPHOENIX_TEST_DATABASE_URL.
@@ -103,7 +107,7 @@ func Open(t *testing.T) *store.DB {
 	t.Helper()
 	u := URL(t)
 	ctx := context.Background()
-	if err := store.Migrate(ctx, u, MasterKey); err != nil {
+	if err := store.Migrate(ctx, u, MasterKey, WorkerKey); err != nil {
 		t.Fatal(err)
 	}
 	db, err := store.Open(ctx, ServingURL(t, u))
@@ -118,7 +122,11 @@ func Open(t *testing.T) *store.DB {
 // Keyring returns the database's data keys of one purpose.
 func Keyring(t *testing.T, db *store.DB, purpose string) *secretbox.Keyring {
 	t.Helper()
-	ring, err := db.Keyring(context.Background(), MasterKey, purpose)
+	key := MasterKey
+	if slices.Contains(secretbox.WorkerPurposes, purpose) {
+		key = WorkerKey
+	}
+	ring, err := db.Keyring(context.Background(), key, purpose)
 	if err != nil {
 		t.Fatal(err)
 	}

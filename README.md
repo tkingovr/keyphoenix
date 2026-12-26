@@ -11,7 +11,7 @@ Open-source, self-hosted lifecycle management for application credentials. The f
 | Demonstration connector with made-up data | Dependency maps, renewal and verification |
 | Scans that fill the inventory and notice changes | Optional AI assistant, reports |
 | Inventory with search, filters, risk and export | |
-| Tamper-evident audit log | |
+| Tamper-evident audit log; provider keys kept out of the web server | |
 
 The Entra connection follows Microsoft's documentation and is tested against a simulator. **It has not been proven against a real tenant.** [docs/entra-graph-calls.md](docs/entra-graph-calls.md) tracks this call by call.
 

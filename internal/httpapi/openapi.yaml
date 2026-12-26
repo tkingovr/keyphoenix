@@ -154,7 +154,7 @@ paths:
     post:
       summary: Add a connection
       description: >-
-        For a connector that uses a certificate, Keyphoenix also creates one. Demonstration and real connections cannot exist together.
+        For a connector that uses a certificate, the worker also creates one. If the worker is away, it follows later. Demonstration and real connections cannot exist together.
       x-permission: "connections.manage, person"
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewConnection'}}}}
       responses:
@@ -190,7 +190,8 @@ paths:
     post:
       summary: Test a connection
       description: >-
-        Tries every read call the connector relies on. Changes nothing at the provider.
+        Has the worker try every read call the connector relies on, and waits for
+        the result. Changes nothing at the provider. Answers 503 if the worker is away.
       x-permission: "connections.test"
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CheckRun'}}}}

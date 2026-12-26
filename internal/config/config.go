@@ -17,8 +17,8 @@ import (
 type Config struct {
 	// DatabaseURL is the login that serves requests. It cannot change the schema.
 	DatabaseURL string
-	// MasterKey wraps the data keys that encrypt connector keys and
-	// authenticate the audit log. It must be kept outside the database.
+	// MasterKey wraps the data keys that authenticate the audit log. It must be
+	// kept outside the database.
 	MasterKey []byte
 	// SetupToken must be entered to create the first administrator.
 	SetupToken string
@@ -117,8 +117,17 @@ func Key(getenv func(string) string, name string) ([]byte, error) {
 	return key, nil
 }
 
+// RefuseWorkerKey fails if the worker key is within reach. The web server calls
+// it: that process must not be able to sign in to a provider.
+func RefuseWorkerKey(getenv func(string) string) error {
+	if getenv("KEYPHOENIX_WORKER_KEY") != "" || getenv("KEYPHOENIX_WORKER_KEY_FILE") != "" {
+		return errors.New("KEYPHOENIX_WORKER_KEY must not be given to the server, only to: keyphoenix worker, migrate and rotate-worker-key")
+	}
+	return nil
+}
+
 // MigrationDatabaseURL returns the login that owns the tables. Only the
-// migrate and rotate-master-key commands use it; the server never does.
+// migrate and rotate commands use it; the server never does.
 func MigrationDatabaseURL(getenv func(string) string) (string, error) {
 	v, err := valueOrFile(getenv, "KEYPHOENIX_MIGRATION_DATABASE_URL")
 	if err == nil && v == "" {

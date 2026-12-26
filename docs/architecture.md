@@ -1,12 +1,12 @@
 # Architecture
 
-One Go program serves the API, the web pages and background work. PostgreSQL holds the data. The web pages use only the [public API](../internal/httpapi/openapi.yaml).
+One Go program runs as two processes. `keyphoenix serve` answers the API and the web pages. `keyphoenix worker` does everything that signs in to a provider, and listens on no port. They share only the database. PostgreSQL holds the data. The web pages use only the [public API](../internal/httpapi/openapi.yaml).
 
 | Package | Job |
 |---|---|
 | `internal/httpapi` | Routes, access rules, rate limits, security headers |
 | `internal/auth` | People, roles, sessions, API tokens |
-| `internal/connection` | Configured connections and Keyphoenix's own certificates |
+| `internal/connection` | Configured connections. `Service` is for the server; `Worker` holds Keyphoenix's own keys |
 | `internal/connector` | The connector contract; `entra` and `demo` implement it |
 | `internal/scan` | Queues scans, runs discovery and saves the results |
 | `internal/inventory` | Searches, filters and exports what scans saved, and judges risk |
@@ -25,7 +25,9 @@ One Go program serves the API, the web pages and background work. PostgreSQL hol
 
 **Access.** The route table in `httpapi.go` states the permission for each route. An API token has only the permissions chosen when it was created, and can only view by default. It never has more than its owner, and can never approve changes or manage connections and people. Changing a person's role ends their sessions and tokens. Requesting and approving changes are separate permissions; nothing uses them yet.
 
-**Keys.** The master key stays outside the database and encrypts only data keys: random keys for connection keys, for the audit chain and for signing checkpoints, stored wrapped in `data_keys`. Replacing the master key (`keyphoenix rotate-master-key`) rewraps those rows and leaves everything they protect valid. Each connection's private key is encrypted with AES-256-GCM and bound to its tenant, connection and certificate, so a copy in another row cannot be opened. Every encrypted value and audit entry names its data key, so a data key can be replaced later without losing older values. The master key could later come from a key service or hardware without changing stored data.
+**Two processes.** Only the worker can decrypt the keys that sign in to providers. The server queues work in `connection_jobs` and `scans`, and the worker does it. The server writes the audit entry that names who asked, because the worker cannot verify that; the worker writes the result as "Keyphoenix". A flaw in request handling can therefore queue a test or a scan, but cannot reach a provider key.
+
+**Keys.** Two keys stay outside the database and encrypt only data keys, which are random and stored wrapped in `data_keys`. The worker key wraps the one for connection keys. The master key, which both processes have, wraps those for the audit chain and for signing checkpoints. The server refuses to start if it is given the worker key. Replacing either (`keyphoenix rotate-master-key`, `rotate-worker-key`) rewraps those rows and leaves everything they protect valid. Each connection's private key is encrypted with AES-256-GCM and bound to its tenant, connection and certificate, so a copy in another row cannot be opened. Every encrypted value and audit entry names its data key, so a data key can be replaced later without losing older values. Both could later come from a key service or hardware without changing stored data.
 
 **Audit log.** Each tenant has one chain. An entry's hash covers its content, position, tenant and the entry before it, and needs no key. A MAC of that hash uses a key the database holds only in wrapped form, so someone who controls only the database cannot rebuild the chain. Checkpoints kept elsewhere expose removal of the newest entries. Each is signed with Ed25519, so an auditor with the public key, the checkpoints and read access can check the log without any secret. Changes and their audit entries are saved in the same transaction. Someone who has the master key and the database can forge everything that no outside checkpoint covers.
 
@@ -35,7 +37,7 @@ One Go program serves the API, the web pages and background work. PostgreSQL hol
 
 ## Scans
 
-`scan.Service` adds a row to `scans`; `scan.Runner` claims it, runs the connector and saves what it finds. They share only that table, so the runner can move to a process of its own ([proposal P3](THREAT_MODEL.md#p3-keep-the-entra-key-away-from-the-network)). Today both run in the server.
+`scan.Service` adds a row to `scans`; `scan.Runner` claims it, runs the connector and saves what it finds. They share only that table. The service runs in the server and the runner in the worker.
 
 1. **Test.** The runner tests the connection and keeps the result. A failed test, such as an identity that could write, ends the scan before anything is read.
 2. **Read and save.** Records are saved in batches of 50 applications. Each batch and its audit entries commit together.
