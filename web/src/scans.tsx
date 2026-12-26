@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { Link } from 'react-router'
 import { api, type Scan } from './api'
 import { useCan } from './session'
 import { Problem, dateTime, useAction, useLoad } from './ui'
@@ -65,7 +66,7 @@ function Result({ scan }: { scan: Scan }) {
       </p>
       <Problem>{scan.problem}</Problem>
       {scan.finished_at && (
-        <p>Found {count(c.credentials, 'credential')} in {count(c.applications, 'application')}. {changes.length > 0 ? `Credentials: ${changes.join(', ')}.` : 'No credential changed since the last scan.'}</p>
+        <p>Found {count(c.credentials, 'credential')} in {count(c.applications, 'application')}. {changes.length > 0 ? `Credentials: ${changes.join(', ')}.` : 'No credential changed since the last scan.'} <Link to="/credentials">See all credentials</Link></p>
       )}
       {scan.status === 'partial' && <p>Nothing was marked as missing, because this scan could not read everything.</p>}
       {scan.gaps.length > 0 && (

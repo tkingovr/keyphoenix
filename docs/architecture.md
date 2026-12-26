@@ -9,6 +9,8 @@ One Go program runs as two processes. `keyphoenix serve` answers the API and the
 | `internal/connection` | Configured connections. `Service` is for the server; `Worker` holds Keyphoenix's own keys |
 | `internal/connector` | The connector contract; `entra` and `demo` implement it |
 | `internal/scan` | Queues scans, runs discovery and saves the results |
+| `internal/inventory` | Searches, filters and exports what scans saved, and judges risk |
+| `internal/safetext` | Makes text that strangers chose safe to read, also in a spreadsheet |
 | `internal/audit` | The tamper-evident log |
 | `internal/store` | Migrations, the two database logins and tenant isolation |
 | `internal/netguard` | The only outgoing HTTP clients |
@@ -54,8 +56,8 @@ The audit log records each request and result, and each credential that was foun
 To build on it:
 
 - **Start a scan from code** with `scan.Service.Request`. A scheduler passes `audit.System` and treats `scan.ErrActive` as "already under way". Nothing schedules scans yet.
-- **Read the inventory** from the tables below. `missing_since IS NULL` means present at the last complete scan. `last_scan_id` names the scan that last saw a record.
-- **Show names carefully.** Text from a provider is stored as given, except that characters PostgreSQL refuses are replaced, text that looks like a secret is redacted, and it is cut at 500 characters. Whoever displays or exports it must make invisible and direction-changing characters visible.
+- **Read the inventory** with `inventory.Service`, or from the tables below. `missing_since IS NULL` means present at the last complete scan. `last_scan_id` names the scan that last saw a record.
+- **Show names carefully.** Text from a provider is stored as given, except that characters PostgreSQL refuses are replaced, text that looks like a secret is redacted, and it is cut at 500 characters. Whoever displays or exports it must make invisible and direction-changing characters visible: use `safetext.Visible` in text, `safetext.Cell` in CSV and `<Foreign>` in the web pages.
 
 ## Data model
 
@@ -66,6 +68,24 @@ The tables are in [`internal/store/migrations`](../internal/store/migrations), w
 - **`valid_from` is not a creation date.** Entra does not report one for credentials.
 - **Discovered dependencies start as inferred.** The database refuses a confirmed one without the person who confirmed it. Scans never remove one that a person confirmed, or anything a person entered.
 - **A scan that could not read everything is `partial`.** It must not mark anything as missing.
-- **Risk and renewal status are not stored.** Fixed rules and workflows will supply them.
+- **Risk and renewal status are not stored.** They are worked out from the facts on each read, as below. Renewal workflows will add their own status.
+
+## Inventory
+
+The rules are in [`internal/inventory/risk.go`](../internal/inventory/risk.go). A credential's risk is the most serious one that applies, and low if none does. The reasons are always shown with it.
+
+| Rule | Risk |
+|---|---|
+| Expired, or expires within 7 days | Critical |
+| Expires within 30 days | High |
+| Expires within 90 days, or the provider does not say when | Medium |
+| Expired, but the application has another valid credential of the same type | Medium |
+| The application has no owner | Medium |
+| A client secret that is valid for more than two years | Medium |
+
+- A SAML certificate that does not sign now is not judged by its expiry. One that signs and has expired is critical even if a newer one waits, because a waiting certificate helps nobody.
+- Renewal status is `longer_exists` if the application has another valid credential of the same type that expires later, and `none_seen` otherwise. The other one may be the replacement or serve something else, so it never lowers the risk of a credential that is about to expire.
+- A missing credential has no risk. Lists leave it out unless asked.
+- An export needs the same permission as the list. It is recorded in the audit log with its filters, limited to 6 a minute for each person, and refused above 50,000 credentials rather than cut short.
 
 Demonstration and real connections cannot exist together, so made-up records never mix with real ones.

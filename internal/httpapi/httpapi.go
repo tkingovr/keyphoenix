@@ -20,6 +20,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/auth"
 	"github.com/tkingovr/keyphoenix/internal/connection"
 	"github.com/tkingovr/keyphoenix/internal/connector"
+	"github.com/tkingovr/keyphoenix/internal/inventory"
 	"github.com/tkingovr/keyphoenix/internal/scan"
 	"github.com/tkingovr/keyphoenix/internal/store"
 )
@@ -33,6 +34,7 @@ type Server struct {
 	Auth           *auth.Service
 	Connections    *connection.Service
 	Scans          *scan.Service
+	Inventory      *inventory.Service
 	Registry       *connector.Registry
 	Log            *audit.Log
 	Checkpoints    func() ([]audit.Checkpoint, error)
@@ -41,7 +43,7 @@ type Server struct {
 	PublicOrigin   string
 	TrustedProxies []netip.Prefix
 
-	visitors, people, signIns *limiter
+	visitors, people, signIns, exports *limiter
 }
 
 // access says who may use a route.
@@ -87,6 +89,9 @@ var routes = []route{
 	{"GET", "/connections/{id}/certificates/{certificate}", access{perm: auth.View}, (*Server).downloadCertificate},
 	{"POST", "/connections/{id}/certificates", access{perm: auth.ManageConnections}, (*Server).addCertificate},
 	{"POST", "/connections/{id}/certificates/activate", access{perm: auth.ManageConnections}, (*Server).activateCertificate},
+	{"GET", "/credentials", access{perm: auth.View}, (*Server).listCredentials},
+	{"GET", "/credentials/export", access{perm: auth.View}, (*Server).exportCredentials},
+	{"GET", "/credentials/{id}", access{perm: auth.View}, (*Server).getCredential},
 	{"GET", "/audit/events", access{perm: auth.ReadAudit}, (*Server).listEvents},
 	{"GET", "/audit/verification", access{perm: auth.ReadAudit}, (*Server).verifyAudit},
 	{"GET", "/audit/checkpoint", access{perm: auth.ReadAudit}, (*Server).checkpoint},
@@ -128,6 +133,7 @@ var (
 // Handler returns the complete HTTP handler.
 func (s *Server) Handler() (http.Handler, error) {
 	s.visitors, s.people, s.signIns = newLimiter(300, 100), newLimiter(600, 200), newLimiter(10, 10)
+	s.exports = newLimiter(6, 6) // an export reads the whole inventory
 	mux := http.NewServeMux()
 	for _, rt := range routes {
 		mux.HandleFunc(rt.method+" "+apiPrefix+rt.path, func(w http.ResponseWriter, r *http.Request) { s.serve(rt, w, r) })
@@ -293,7 +299,7 @@ func writeError(w http.ResponseWriter, err error) {
 		ae = &apiError{409, "busy", err.Error()}
 	case errors.Is(err, connection.ErrWorker):
 		ae = &apiError{503, "worker_unavailable", err.Error()}
-	case errors.Is(err, auth.ErrNotFound), errors.Is(err, connection.ErrNotFound):
+	case errors.Is(err, auth.ErrNotFound), errors.Is(err, connection.ErrNotFound), errors.Is(err, inventory.ErrNotFound):
 		ae = &apiError{404, "not_found", "This no longer exists."}
 	case errors.Is(err, context.Canceled):
 		ae = &apiError{499, "cancelled", "The request was cancelled."}

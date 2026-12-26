@@ -250,6 +250,65 @@ paths:
       responses:
         '200': {description: The certificate, content: {application/x-pem-file: {schema: {type: string}}}}
         default: {$ref: '#/components/responses/Error'}
+  /credentials:
+    get:
+      summary: Search the credential inventory
+      description: >-
+        Records that scans saved. A null value is unknown. Text that comes from a
+        provider is returned as stored: make hidden characters visible before you
+        show it. Unknown filters are refused.
+      x-permission: "view"
+      parameters:
+        - {$ref: '#/components/parameters/InventoryQ'}
+        - {$ref: '#/components/parameters/InventoryKind'}
+        - {$ref: '#/components/parameters/InventoryExpiry'}
+        - {$ref: '#/components/parameters/InventoryRisk'}
+        - {$ref: '#/components/parameters/InventoryOwner'}
+        - {$ref: '#/components/parameters/InventoryRenewalStatus'}
+        - {$ref: '#/components/parameters/InventoryConnection'}
+        - {$ref: '#/components/parameters/InventoryPresence'}
+        - {$ref: '#/components/parameters/InventorySort'}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CredentialPage'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /credentials/export:
+    get:
+      summary: Export the credential inventory
+      description: >-
+        Every record that matches, as a file of at most 50,000 credentials. In CSV,
+        an empty cell is unknown, an apostrophe disarms text that a spreadsheet
+        would calculate, and hidden characters appear as codes. JSON keeps every
+        value exact. Each export is recorded in the audit log. At most 6 a minute.
+      x-permission: "view"
+      parameters:
+        - {name: format, in: query, required: true, schema: {type: string, enum: [csv, json]}}
+        - {$ref: '#/components/parameters/InventoryQ'}
+        - {$ref: '#/components/parameters/InventoryKind'}
+        - {$ref: '#/components/parameters/InventoryExpiry'}
+        - {$ref: '#/components/parameters/InventoryRisk'}
+        - {$ref: '#/components/parameters/InventoryOwner'}
+        - {$ref: '#/components/parameters/InventoryRenewalStatus'}
+        - {$ref: '#/components/parameters/InventoryConnection'}
+        - {$ref: '#/components/parameters/InventoryPresence'}
+        - {$ref: '#/components/parameters/InventorySort'}
+      responses:
+        '200':
+          description: The file
+          content:
+            text/csv: {schema: {type: string}}
+            application/json: {schema: {$ref: '#/components/schemas/CredentialExport'}}
+        default: {$ref: '#/components/responses/Error'}
+  /credentials/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Read one credential's record
+      x-permission: "view"
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CredentialDetail'}}}}
+        default: {$ref: '#/components/responses/Error'}
   /audit/events:
     get:
       summary: List audit events, newest first
@@ -291,6 +350,16 @@ paths:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/AuditKey'}}}}
         default: {$ref: '#/components/responses/Error'}
 components:
+  parameters:
+    InventoryQ: {name: q, in: query, description: "Part of an application, credential or owner name, an identifier or a thumbprint.", schema: {type: string, maxLength: 200}}
+    InventoryKind: {name: kind, in: query, schema: {type: string, enum: [client_secret, certificate, saml_signing_certificate]}}
+    InventoryExpiry: {name: expiry, in: query, description: The within filters leave out what has expired., schema: {type: string, enum: [expired, within_7_days, within_30_days, within_90_days, later, unknown]}}
+    InventoryRisk: {name: risk, in: query, schema: {type: string, enum: [low, medium, high, critical]}}
+    InventoryOwner: {name: owner, in: query, schema: {type: string, enum: [any, none]}}
+    InventoryRenewalStatus: {name: renewal_status, in: query, schema: {type: string, enum: [none_seen, longer_exists]}}
+    InventoryConnection: {name: connection, in: query, description: A connection's id., schema: {type: string}}
+    InventoryPresence: {name: presence, in: query, description: Missing means that the last complete scan did not find it., schema: {type: string, enum: [present, missing, all], default: present}}
+    InventorySort: {name: sort, in: query, description: "Put - in front for descending order. Unknown values come last.", schema: {type: string, enum: [expires_at, -expires_at, application, -application, kind, -kind, owner, -owner, risk, -risk, renewal_status, -renewal_status, last_seen_at, -last_seen_at], default: expires_at}}
   securitySchemes:
     session: {type: apiKey, in: cookie, name: __Host-keyphoenix_session}
     token: {type: http, scheme: bearer}
@@ -516,6 +585,124 @@ components:
       type: object
       properties:
         scans: {type: array, items: {$ref: '#/components/schemas/Scan'}}
+    Credential:
+      type: object
+      description: Never contains a secret value. No provider so far reports when a credential was created; valid_from is the nearest fact.
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [client_secret, certificate, saml_signing_certificate]}
+        external_id: {type: string, description: The provider's identifier.}
+        name: {type: [string, "null"]}
+        thumbprint: {type: [string, "null"]}
+        valid_from: {type: [string, "null"], format: date-time}
+        expires_at: {type: [string, "null"], format: date-time}
+        signing: {type: [boolean, "null"], description: "SAML only: whether it signs now."}
+        environment: {type: [string, "null"]}
+        application:
+          type: object
+          properties:
+            id: {type: string}
+            kind: {type: string, enum: [app_registration, service_principal]}
+            external_id: {type: string}
+            client_id: {type: [string, "null"]}
+            name: {type: [string, "null"]}
+            managed_by_vendor: {type: boolean}
+            attributes: {type: object, additionalProperties: {type: string}}
+        provider:
+          type: object
+          properties:
+            name: {type: string}
+            demonstration: {type: boolean, description: The record is made up.}
+            connection_id: {type: string}
+            connection: {type: string}
+        owners:
+          type: array
+          items:
+            type: object
+            properties:
+              origin: {type: string, enum: [discovered, manual]}
+              external_id: {type: [string, "null"]}
+              name: {type: [string, "null"]}
+              contact: {type: [string, "null"]}
+              source_call: {type: [string, "null"]}
+        dependencies:
+          type: array
+          description: What relies on the application or this credential.
+          items:
+            type: object
+            properties:
+              kind: {type: string, enum: [application, service_principal, owner, business_service, secret_location, other]}
+              name: {type: string}
+              origin: {type: string, enum: [discovered, manual]}
+              status: {type: string, enum: [inferred, confirmed], description: Never present an inferred one as a fact.}
+              evidence: {type: string}
+        risk:
+          type: [object, "null"]
+          description: Judged by fixed rules. Null for a missing credential.
+          properties:
+            level: {type: string, enum: [low, medium, high, critical]}
+            reasons:
+              type: array
+              items:
+                type: object
+                properties:
+                  code: {type: string}
+                  text: {type: string}
+        renewal_status:
+          type: string
+          enum: [none_seen, longer_exists]
+          description: >-
+            longer_exists: the application has another valid credential of this
+            kind that expires later. It may or may not be the replacement.
+        renewal_methods:
+          type: array
+          items:
+            type: object
+            properties:
+              capability: {type: string, enum: [create, rotate, revoke]}
+              level: {type: string, enum: [supported, partial, guided, unavailable]}
+              reason: {type: string}
+        source_call: {type: string, description: The call that supplied the record.}
+        first_seen_at: {type: string, format: date-time}
+        last_seen_at: {type: string, format: date-time}
+        missing_since: {type: [string, "null"], format: date-time}
+    CredentialPage:
+      type: object
+      properties:
+        credentials: {type: array, items: {$ref: '#/components/schemas/Credential'}}
+        total: {type: integer, description: How many match the filter.}
+        summary:
+          type: object
+          description: Counts of the whole inventory, whatever the filter. All but missing count present credentials.
+          properties:
+            present: {type: integer}
+            expired: {type: integer}
+            within_30_days: {type: integer, description: Without the expired ones.}
+            without_owner: {type: integer}
+            missing: {type: integer}
+    CredentialExport:
+      type: object
+      properties:
+        exported_at: {type: string, format: date-time}
+        filters: {type: object, additionalProperties: {type: string}}
+        credentials: {type: array, items: {$ref: '#/components/schemas/Credential'}}
+    CredentialDetail:
+      allOf:
+        - {$ref: '#/components/schemas/Credential'}
+        - type: object
+          properties:
+            siblings:
+              type: array
+              description: Other credentials of the application, at most 100.
+              items:
+                type: object
+                properties:
+                  id: {type: string}
+                  kind: {type: string}
+                  name: {type: [string, "null"]}
+                  expires_at: {type: [string, "null"], format: date-time}
+                  signing: {type: [boolean, "null"]}
+                  missing_since: {type: [string, "null"], format: date-time}
     Event:
       type: object
       properties:
