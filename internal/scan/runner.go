@@ -49,13 +49,13 @@ type Runner struct {
 	db          *store.DB
 	log         *audit.Log
 	registry    *connector.Registry
-	connections *connection.Service
+	connections *connection.Worker
 	limit       time.Duration
 	beat        time.Duration
 }
 
 // NewRunner returns a Runner.
-func NewRunner(db *store.DB, log *audit.Log, registry *connector.Registry, connections *connection.Service) *Runner {
+func NewRunner(db *store.DB, log *audit.Log, registry *connector.Registry, connections *connection.Worker) *Runner {
 	return &Runner{db: db, log: log, registry: registry, connections: connections, limit: maxDuration, beat: beatEvery}
 }
 

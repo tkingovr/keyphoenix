@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
@@ -113,8 +114,9 @@ func (d *DB) check(ctx context.Context) error {
 	return nil
 }
 
-// Keyring unwraps the data keys of one purpose with the master key.
-func (d *DB) Keyring(ctx context.Context, masterKey []byte, purpose string) (*secretbox.Keyring, error) {
+// Keyring unwraps the data keys of one purpose with the key that wraps them:
+// the worker key for secretbox.WorkerPurposes, otherwise the master key.
+func (d *DB) Keyring(ctx context.Context, wrapping []byte, purpose string) (*secretbox.Keyring, error) {
 	rows, err := d.pool.Query(ctx, `SELECT id, wrapped, retired_at IS NULL FROM data_keys WHERE purpose = $1`, purpose)
 	if err != nil {
 		return nil, err
@@ -124,7 +126,7 @@ func (d *DB) Keyring(ctx context.Context, masterKey []byte, purpose string) (*se
 	var wrapped []byte
 	var current bool
 	_, err = pgx.ForEachRow(rows, []any{&id, &wrapped, &current}, func() error {
-		key, err := secretbox.UnwrapKey(masterKey, purpose, id, wrapped)
+		key, err := secretbox.UnwrapKey(wrapping, purpose, id, wrapped)
 		if err != nil {
 			return err
 		}
@@ -196,8 +198,11 @@ func migrationNames() ([]string, error) {
 
 // Migrate brings the schema up to date and makes sure that every data key
 // exists. It needs the login that owns the tables, which the server itself
-// never uses, and the master key, to wrap new data keys.
-func Migrate(ctx context.Context, url string, masterKey []byte) error {
+// never uses, and both outside keys, to wrap new data keys.
+func Migrate(ctx context.Context, url string, masterKey, workerKey []byte) error {
+	if hmac.Equal(masterKey, workerKey) {
+		return errors.New("KEYPHOENIX_WORKER_KEY must differ from KEYPHOENIX_MASTER_KEY, or the web server could use it")
+	}
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		return errors.New("KEYPHOENIX_MIGRATION_DATABASE_URL is not a valid PostgreSQL address") // the cause may repeat the password
@@ -207,10 +212,6 @@ func Migrate(ctx context.Context, url string, masterKey []byte) error {
 		return err
 	}
 	keyCheck, err := secretbox.DeriveKey(masterKey, "key-check")
-	if err != nil {
-		return err
-	}
-	kekID, err := secretbox.KeyID(masterKey)
 	if err != nil {
 		return err
 	}
@@ -271,8 +272,19 @@ func Migrate(ctx context.Context, url string, masterKey []byte) error {
 			if purpose == secretbox.AuditCheckpoints {
 				public = ed25519.NewKeyFromSeed(key).Public().(ed25519.PublicKey)
 			}
-			wrapped, err := secretbox.WrapKey(masterKey, purpose, id, key)
+			wrapping := masterKey
+			if slices.Contains(secretbox.WorkerPurposes, purpose) {
+				wrapping = workerKey
+				if err := adopt(ctx, tx, purpose, masterKey, workerKey); err != nil {
+					return err
+				}
+			}
+			wrapped, err := secretbox.WrapKey(wrapping, purpose, id, key)
 			clear(key)
+			if err != nil {
+				return err
+			}
+			kekID, err := secretbox.KeyID(wrapping)
 			if err != nil {
 				return err
 			}
@@ -285,11 +297,65 @@ func Migrate(ctx context.Context, url string, masterKey []byte) error {
 	})
 }
 
-// RotateMasterKey wraps every data key with a new master key. Nothing that the
-// data keys protect changes, so stored values and the audit chain stay valid.
-// It needs the login that owns the tables. Restart the server with the new
-// master key afterwards.
+// adopt checks that the worker key opens the data keys of a purpose. Before
+// there was a worker key the master key wrapped them, so keys that it still
+// opens are wrapped again with the worker key.
+func adopt(ctx context.Context, tx pgx.Tx, purpose string, masterKey, workerKey []byte) error {
+	all, err := dataKeys(ctx, tx, []string{purpose})
+	if err != nil {
+		return err
+	}
+	for _, k := range all {
+		if _, err := secretbox.UnwrapKey(workerKey, k.purpose, k.id, k.wrapped); err == nil {
+			continue
+		}
+		if err := k.rewrap(ctx, tx, masterKey, workerKey); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type dataKey struct {
+	id, purpose string
+	wrapped     []byte
+}
+
+func dataKeys(ctx context.Context, tx pgx.Tx, purposes []string) ([]dataKey, error) {
+	rows, err := tx.Query(ctx, `SELECT id, purpose, wrapped FROM data_keys WHERE purpose = ANY($1) FOR UPDATE`, purposes)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (k dataKey, err error) { return k, r.Scan(&k.id, &k.purpose, &k.wrapped) })
+}
+
+func (k dataKey) rewrap(ctx context.Context, tx pgx.Tx, from, to []byte) error {
+	wrapped, err := secretbox.Rewrap(from, to, k.purpose, k.id, k.wrapped)
+	if err != nil {
+		return err
+	}
+	kekID, err := secretbox.KeyID(to)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE data_keys SET wrapped = $2, kek_id = $3 WHERE id = $1`, k.id, wrapped, kekID)
+	return err
+}
+
+// RotateMasterKey wraps the audit keys with a new master key. Nothing that the
+// data keys protect changes, so the audit chain stays valid. It needs the login
+// that owns the tables. Restart the server and the worker with the new master
+// key afterwards.
 func RotateMasterKey(ctx context.Context, url string, from, to []byte) (keys int, err error) {
+	return rotate(ctx, url, secretbox.MasterPurposes, from, to, true)
+}
+
+// RotateWorkerKey does the same for the worker key, which only the worker has.
+func RotateWorkerKey(ctx context.Context, url string, from, to []byte) (keys int, err error) {
+	return rotate(ctx, url, secretbox.WorkerPurposes, from, to, false)
+}
+
+func rotate(ctx context.Context, url string, purposes []string, from, to []byte, master bool) (keys int, err error) {
 	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
 		return 0, errors.New("cannot connect with KEYPHOENIX_MIGRATION_DATABASE_URL")
@@ -299,36 +365,23 @@ func RotateMasterKey(ctx context.Context, url string, from, to []byte) (keys int
 	if err != nil {
 		return 0, err
 	}
-	kekID, err := secretbox.KeyID(to)
-	if err != nil {
-		return 0, err
-	}
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockMigrate); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT id, purpose, wrapped FROM data_keys FOR UPDATE`)
-		if err != nil {
-			return err
-		}
-		type row struct {
-			id, purpose string
-			wrapped     []byte
-		}
-		all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (x row, err error) { return x, r.Scan(&x.id, &x.purpose, &x.wrapped) })
+		all, err := dataKeys(ctx, tx, purposes)
 		if err != nil {
 			return err
 		}
 		for _, k := range all {
-			wrapped, err := secretbox.Rewrap(from, to, k.purpose, k.id, k.wrapped)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `UPDATE data_keys SET wrapped = $2, kek_id = $3 WHERE id = $1`, k.id, wrapped, kekID); err != nil {
+			if err := k.rewrap(ctx, tx, from, to); err != nil {
 				return err
 			}
 		}
 		keys = len(all)
+		if !master {
+			return nil
+		}
 		_, err = tx.Exec(ctx, `UPDATE instance SET key_check = $1`, check)
 		return err
 	})

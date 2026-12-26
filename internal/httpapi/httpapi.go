@@ -291,6 +291,8 @@ func writeError(w http.ResponseWriter, err error) {
 		ae = &apiError{409, "already_set_up", err.Error()}
 	case errors.Is(err, connection.ErrBusy), errors.Is(err, scan.ErrActive):
 		ae = &apiError{409, "busy", err.Error()}
+	case errors.Is(err, connection.ErrWorker):
+		ae = &apiError{503, "worker_unavailable", err.Error()}
 	case errors.Is(err, auth.ErrNotFound), errors.Is(err, connection.ErrNotFound):
 		ae = &apiError{404, "not_found", "This no longer exists."}
 	case errors.Is(err, context.Canceled):

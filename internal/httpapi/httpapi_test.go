@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"crypto/x509"
 	"encoding/pem"
@@ -72,11 +73,17 @@ func start(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connections, err := connection.New(db, log, storetest.Keyring(t, db, secretbox.ConnectionKeys), registry)
+	worker, err := connection.NewWorker(db, log, storetest.Keyring(t, db, secretbox.ConnectionKeys), registry)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := scan.NewRunner(db, log, registry, connections)
+	worker.Poll = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); worker.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	connections := connection.New(db, log, registry)
+	runner := scan.NewRunner(db, log, registry, worker)
 	s := &Server{Scans: scan.New(db, log, registry), DB: db, Auth: auth.New(db, log, setupToken), Connections: connections, Registry: registry, Log: log,
 		Checkpoints: func() ([]audit.Checkpoint, error) { return nil, nil }, PublicOrigin: "https://kp.example",
 		Pages: fstest.MapFS{"index.html": {Data: []byte("<title>Keyphoenix</title>")}}}

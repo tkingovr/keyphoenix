@@ -1,9 +1,11 @@
 // Package secretbox encrypts the few private values Keyphoenix must keep.
 //
 // Values are encrypted with data keys: random keys that are stored in the
-// database, each wrapped (encrypted) by the master key. The master key stays
-// outside the database and protects nothing else directly, so replacing it
-// means wrapping the data keys again, not re-encrypting what they protect.
+// database, each wrapped (encrypted) by a key that stays outside it. There are
+// two of those, so that the web server cannot sign in to a provider: the master
+// key wraps the audit keys, and the worker key, which only the worker process
+// has, wraps the key that encrypts connection keys. Replacing either means
+// wrapping data keys again, not re-encrypting what they protect.
 package secretbox
 
 import (
@@ -14,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 )
 
 // Purposes of data keys. A key wrapped for one purpose cannot be unwrapped
@@ -25,7 +28,13 @@ const (
 )
 
 // Purposes lists every data key an installation has.
-var Purposes = []string{ConnectionKeys, AuditChain, AuditCheckpoints}
+var Purposes = append(slices.Clone(MasterPurposes), WorkerPurposes...)
+
+// Which outside key wraps the data keys of which purpose.
+var (
+	MasterPurposes = []string{AuditChain, AuditCheckpoints}
+	WorkerPurposes = []string{ConnectionKeys}
+)
 
 // KeyLen is the length of the master key and of every data key.
 const KeyLen = 32
@@ -55,7 +64,7 @@ func gcm(key []byte) (cipher.AEAD, error) {
 
 func wrapper(master []byte) (cipher.AEAD, error) {
 	if len(master) != KeyLen {
-		return nil, errors.New("the master key must be 32 bytes")
+		return nil, errors.New("the wrapping key must be 32 bytes")
 	}
 	key, err := DeriveKey(master, "key-wrap")
 	if err != nil {
@@ -85,8 +94,11 @@ func WrapKey(master []byte, purpose, id string, key []byte) ([]byte, error) {
 	return aead.Seal(nil, nil, key, wrapContext(purpose, id)), nil
 }
 
-// ErrMasterKey means a data key could not be unwrapped.
-var ErrMasterKey = errors.New("the master key does not match this database; restore the original KEYPHOENIX_MASTER_KEY")
+// Errors that mean a data key could not be unwrapped.
+var (
+	ErrMasterKey = errors.New("the master key does not match this database; restore the original KEYPHOENIX_MASTER_KEY")
+	ErrWorkerKey = errors.New("the worker key does not match this database; restore the original KEYPHOENIX_WORKER_KEY")
+)
 
 // UnwrapKey decrypts a data key made by WrapKey.
 func UnwrapKey(master []byte, purpose, id string, wrapped []byte) ([]byte, error) {
@@ -96,6 +108,9 @@ func UnwrapKey(master []byte, purpose, id string, wrapped []byte) ([]byte, error
 	}
 	key, err := aead.Open(nil, nil, wrapped, wrapContext(purpose, id))
 	if err != nil || len(key) != KeyLen {
+		if slices.Contains(WorkerPurposes, purpose) {
+			return nil, ErrWorkerKey
+		}
 		return nil, ErrMasterKey
 	}
 	return key, nil
