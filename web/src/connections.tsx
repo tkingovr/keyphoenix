@@ -263,7 +263,7 @@ function OktaSteps({ connection, certificate }: StepsProps) {
       </li>
       <li>
         <h3>Assign a role</h3>
-        <p>Create a custom administrator role with the permission <em>View applications and their details</em>{secrets && <> and <em>View client credentials</em></>}, for all applications. Assign it on the application’s Admin roles tab. Do not use Super Administrator.</p>
+        <p>Create a custom administrator role that allows <em>View applications and their details</em>{secrets && <> and <em>View client credentials</em></>}, for all applications. Assign it on the application’s Admin roles tab. Do not use Super Administrator.</p>
       </li>
     </>
   )
@@ -319,7 +319,7 @@ function Pending({ connection, connector, pending, onDone }: { connection: Conne
 
 const outcomeText: Record<Outcome, string> = {
   passed: 'Works', missing_permission: 'No permission', license_required: 'Needs a license',
-  attention: 'More than needed', failed: 'Failed', skipped: 'Not tested',
+  attention: 'Check this', failed: 'Failed', skipped: 'Not tested',
 }
 
 function Checks({ run }: { run: CheckRun }) {

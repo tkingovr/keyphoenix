@@ -295,10 +295,12 @@ Code review and Go test run against commit `b98c662` of PR 2, on simulated Entra
 | Threat | What was done |
 |---|---|
 | C2, C3. The address comes from a person, not from the code | Only one name directly under `okta.com`, `oktapreview.com` or `okta-emea.com`, checked when entered and again before each sign-in. The connection can reach no other host. Next-page links must match it (`TestSettings`, `TestStoredAddressIsCheckedAgain`, `TestTokenStaysInTheOrg`) |
-| C5. Lost access looks like deleted credentials | Okta answers an application without a role with an empty success. That fails the test, and a scan reports a gap (`TestCheckOutcomes`, `TestOktaConnectionFromStartToFinish`). A role narrowed to some applications cannot be detected |
+| C5. Lost access looks like deleted credentials | Okta answers an application without a role with an empty success. That fails the test, which every scan runs first. An application that signs with a certificate but shows none makes the scan partial (`TestCheckOutcomes`, `TestDiscoverMissingCertificateIsAGap`, `TestOktaConnectionFromStartToFinish`). A role narrowed to some applications cannot be detected |
 | C6. Okta can return whole client secrets | No structure has a place for the value, its last characters or its hash. The permission that shows them is off by default and explained where it is turned on (`TestDiscoverWithoutClientCredentials`) |
-| K21. The identity can change something | The test asks for nine scopes that allow changes and fails unless Okta refuses all of them (`TestOwnAccess`). Any other scope that allows changes stays unnoticed |
-| Theft of an access token | Tokens are bound to a key that exists only in the worker's memory, unless the application in Okta turns that off |
+| K21. The identity can change something | The test asks for 17 scopes that allow changes and fails unless Okta refuses all of them (`TestOwnAccess`). It also refuses the two most powerful roles, if it can see its role. Any other scope that allows changes stays unnoticed |
+| Theft of an access token | Tokens are bound to a key that exists only in the worker's memory, unless the application in Okta turns that off. The test then warns |
+
+Reviewed separately before merging. The review found no way for a token or secret to leave and no way to steer requests to another host. Its main finding was that an empty list of certificates passed for a complete scan; that and its other findings are fixed.
 
 K3 applies once single sign-on exists. Nothing found in this check blocks stage 1 from merging. Key rotation (R14) and separate database logins (R17) are now built. A second factor or single sign-on (R15) must land before stage 3 enables any write.
 

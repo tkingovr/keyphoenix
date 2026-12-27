@@ -76,7 +76,7 @@ func TestCheckOutcomes(t *testing.T) {
 	}{
 		{"everything", "connected", "own_access", connector.Passed, "refused all", func(*oktasim.Sim, connector.Target) {}},
 		{"nonce for every call", "connected", "groups", connector.Passed, "", func(s *oktasim.Sim, _ connector.Target) { s.NonceForCalls = true }},
-		{"application without proofs", "connected", "applications", connector.Passed, "", func(s *oktasim.Sim, _ connector.Target) { s.NoProofs = true }},
+		{"application without proofs", "limited", "sign_in", connector.Attention, "Proof of Possession", func(s *oktasim.Sim, _ connector.Target) { s.NoProofs = true }},
 		{"unknown key", "failed", "sign_in", connector.Failed, "Add the public key", func(s *oktasim.Sim, _ connector.Target) { s.Key.KeyID = "other" }},
 		{"scope not granted", "failed", "sign_in", connector.Failed, "Grant okta.apps.read", func(s *oktasim.Sim, _ connector.Target) { s.Scopes = nil }},
 		// Okta then answers with success and nothing in it.
@@ -87,9 +87,14 @@ func TestCheckOutcomes(t *testing.T) {
 			delete(t.Config, "client_credentials")
 		}},
 		{"can change applications", "failed", "own_access", connector.Failed, "okta.apps.manage", func(s *oktasim.Sim, _ connector.Target) { s.Scopes = append(s.Scopes, "okta.apps.manage") }},
-		{"super administrator", "limited", "own_role", connector.Attention, "broader", func(s *oktasim.Sim, _ connector.Target) { s.Role = "SUPER_ADMIN" }},
+		{"super administrator", "failed", "own_role", connector.Failed, "SUPER_ADMIN", func(s *oktasim.Sim, _ connector.Target) { s.Role = "SUPER_ADMIN" }},
+		{"application administrator", "limited", "own_role", connector.Attention, "broader", func(s *oktasim.Sim, _ connector.Target) { s.Role = "APP_ADMIN" }},
+		{"certificates hidden", "failed", "saml_certificates", connector.MissingPermission, "listed no certificate", func(s *oktasim.Sim, _ connector.Target) {
+			s.Org = oktasim.Example()
+			s.Org.Keys = nil
+		}},
 		{"role unknown", "limited", "own_role", connector.MissingPermission, "okta.roles.read", func(s *oktasim.Sim, _ connector.Target) { s.Scopes = []string{readApps} }},
-		{"application of another org", "failed", "saml_certificates", connector.Failed, "", func(s *oktasim.Sim, _ connector.Target) {
+		{"application of another org", "failed", "client_secrets", connector.Failed, "", func(s *oktasim.Sim, _ connector.Target) {
 			s.Org = oktasim.Example()
 			s.Org.Apps = s.Org.Apps[1:]
 		}},
@@ -189,6 +194,7 @@ func TestNextLink(t *testing.T) {
 	}{
 		{[]string{`<https://a.okta.com/x?limit=1>; rel="self"`, `<https://a.okta.com/x?after=2>; rel="next"`}, "https://a.okta.com/x?after=2"},
 		{[]string{`<https://a.okta.com/x>; rel="self", <https://a.okta.com/y>; rel="next"`}, "https://a.okta.com/y"},
+		{[]string{`<https://a.okta.com/x?a=1,2>; rel="self", <https://a.okta.com/y?a=1,2>; rel="next"`}, "https://a.okta.com/y?a=1,2"},
 		{[]string{`<https://a.okta.com/x>; rel="self"`}, ""},
 		{nil, ""},
 	} {
@@ -243,12 +249,16 @@ func jsonNumber(n int64) string { b, _ := json.Marshal(n); return string(b) }
 // A scan can last longer than a token.
 func TestTokenIsRenewed(t *testing.T) {
 	sim, c, target := setup(t)
-	sim.TokenLife = 60 // less than what renew keeps in reserve
+	sim.TokenLife = 100
 	s, err := c.signIn(context.Background(), sim.Client(), target, readApps)
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := s.token
+	if _, err := s.get(context.Background(), "https://"+oktasim.Domain+"/api/v1/apps", &[]anyItem{}); err != nil || s.token != first {
+		t.Errorf("a new token was replaced: %v", err)
+	}
+	s.until = time.Now().Add(40 * time.Second) // less than half its life
 	if _, err := s.get(context.Background(), "https://"+oktasim.Domain+"/api/v1/apps", &[]anyItem{}); err != nil || s.token == first {
 		t.Errorf("the token was not renewed: %v", err)
 	}

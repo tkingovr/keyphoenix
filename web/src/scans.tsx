@@ -36,7 +36,7 @@ export function Scans({ path, onFinished }: { path: string; onFinished: () => Pr
   return (
     <section>
       <h2>Discovery</h2>
-      <p className="lead">A scan reads applications and their credentials into Keyphoenix. It changes nothing at the provider and never reads a secret’s value.</p>
+      <p className="lead">A scan reads applications and their credentials into Keyphoenix. It changes nothing at the provider and never keeps a secret’s value.</p>
       <Problem>{error || start.error}</Problem>
       {data && !scan && <p>Not scanned yet.</p>}
       {scan && <Result scan={scan} />}

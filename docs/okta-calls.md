@@ -2,7 +2,7 @@
 
 Every call Keyphoenix makes to Okta. **Documented** means checked against Okta's documentation on 26 and 27 December 2026. **Proven** means it worked in a real org. Nothing is proven yet: the connector is tested only against a simulator.
 
-**Test connection** in Keyphoenix makes every call below. To prove them, run it against a real org and record the result here.
+**Test connection** in Keyphoenix makes every call below except `GET /api/v1/apps/{id}`. It tries the calls about secrets, public keys and groups on Keyphoenix's own application only, so proving them also takes a scan. Run both against a real org and record the result here.
 
 | Call | Scope | Needed | Documented | Proven |
 |---|---|---|---|---|
@@ -19,12 +19,12 @@ Every call Keyphoenix makes to Okta. **Documented** means checked against Okta's
 
 What Keyphoenix can do in Okta is limited twice: by the scopes granted to its application, and by the administrator role assigned to it.
 
-- **Scopes.** Only `okta.apps.read`, and optionally `okta.roles.read`. Listing the scopes an application holds [seems to need a super administrator](https://devforum.okta.com/t/scope-okta-appgrants-read-requires-super-admin/34566), which Keyphoenix must not be. The test therefore asks for nine scopes that allow changes and expects Okta to refuse each one. Okta's System Log may show these refusals at every test and scan. A scope outside those nine would not be noticed.
-- **Role.** A custom role with [View applications and their details](https://help.okta.com/oie/en-us/content/topics/security/custom-admin-role/about-role-permissions.htm), for all applications. An application without a role [gets an empty answer and no error](https://support.okta.com/help/s/article/receiving-a-200-response-code-and-an-empty-response-body-when-making-an-api-request-to-okta-when-using-an-oauth-access-token-as-authorization), so Keyphoenix treats an empty answer as lost access.
+- **Scopes.** Only `okta.apps.read`, and optionally `okta.roles.read`. Listing the scopes an application holds [seems to need a super administrator](https://devforum.okta.com/t/scope-okta-appgrants-read-requires-super-admin/34566), which Keyphoenix must not be. The test therefore asks for 17 scopes that allow changes and expects Okta to refuse each one. Okta's System Log may show these refusals at every test and scan. A scope outside that list would not be noticed. If it can see its role, the test also refuses Super Administrator and Organization Administrator.
+- **Role.** A custom role with [View applications and their details](https://help.okta.com/oie/en-us/content/topics/security/custom-admin-role/about-role-permissions.htm), for all applications. An application without a role [gets an empty answer and no error](https://support.okta.com/help/s/article/receiving-a-200-response-code-and-an-empty-response-body-when-making-an-api-request-to-okta-when-using-an-oauth-access-token-as-authorization), so Keyphoenix treats an empty answer as lost access. It does the same when Okta lists no certificate for an application that signs with one.
 - **Cover all applications.** If the role covers only some, Okta leaves the others out without saying so. Keyphoenix then cannot know they exist. If the role is narrowed later, a scan marks the rest as missing.
 - **View client credentials** is a separate permission, off by default in Keyphoenix. Okta [shows only the last four characters](https://developer.okta.com/docs/guides/client-secret-rotation-key/main/) of a secret by default, but an org can turn that protection off. Keyphoenix has no place for the value either way. Someone who stole its key would not be so careful.
 
-Requests are signed with a key that lives only as long as the sign-in ([DPoP](https://developer.okta.com/docs/guides/dpop/oktaresourceserver/main/)). Okta [requires this by default](https://support.okta.com/help/s/article/receiving-use-dpop-nonce-error-when-requesting-access-token) for new API Services applications, and it makes a leaked token useless.
+Requests are signed with a key that lives only as long as the sign-in ([DPoP](https://developer.okta.com/docs/guides/dpop/oktaresourceserver/main/)). Okta [requires this by default](https://support.okta.com/help/s/article/receiving-use-dpop-nonce-error-when-requesting-access-token) for new API Services applications, and it makes a leaked token useless. The test warns if the application does not require it.
 
 ## What a scan finds
 
@@ -50,15 +50,16 @@ Requests are signed with a key that lives only as long as the sign-in ([DPoP](ht
 - public keys that an application publishes itself; the application shows a note
 - passwords that Okta fills in for people
 
-**Size.** A scan makes two to four calls for each application, one at a time, because Okta limits calls for the whole org. It waits when Okta says so, and stops after an hour.
+**Size.** A scan makes one to three calls for each application, one at a time, because Okta limits calls for the whole org. It waits when Okta says so, and stops after an hour.
 
 ## Questions only a real org can answer
 
 - Does the custom role see the certificates, groups and public keys, or do some of them need another permission?
-- Does Okta refuse any of these calls for its own built-in applications? Every scan would then be partial.
+- Does Okta refuse any of these calls for its own built-in applications, or for those without stored keys? Every scan would then be partial.
 - Is a refused scope always answered with `invalid_scope`? Any other answer fails the test, on purpose.
 - Does the Admin Console accept the downloaded key as it is?
 - Which form does the list of public keys have?
+- Do all 17 scope names still exist? Okta would refuse an outdated name as well, and the test could not tell.
 - Do the API addresses ask for a DPoP nonce? Okta says not at present. Keyphoenix handles both.
 
 ## Not supported

@@ -72,8 +72,9 @@ type session struct {
 
 	token, scheme string
 	until         time.Time
-	tokenNonce    string // for the token address
-	nonce         string // for everything else
+	reserve       time.Duration // how long before until to get a new token
+	tokenNonce    string        // for the token address
+	nonce         string        // for everything else
 	// patient requests belong to a scan. They wait longer for Okta, and repeat a
 	// request that failed on the way.
 	patient bool
@@ -188,7 +189,8 @@ func (s *session) renew(ctx context.Context) error {
 	if answer.Token == "" || answer.Scope != s.scope {
 		return errAnswer
 	}
-	s.token, s.until = answer.Token, time.Now().Add(time.Duration(min(max(answer.Expires, 0), 86400))*time.Second)
+	life := time.Duration(min(max(answer.Expires, 60), 86400)) * time.Second
+	s.token, s.until, s.reserve = answer.Token, time.Now().Add(life), min(renewBefore, life/2)
 	return nil
 }
 
@@ -200,7 +202,7 @@ func (s *session) get(ctx context.Context, address string, out any) (next string
 	if err != nil || u.Scheme != "https" || u.Host != s.host || u.User != nil || u.Fragment != "" {
 		return "", errAddress
 	}
-	if time.Until(s.until) < renewBefore {
+	if time.Until(s.until) < s.reserve {
 		if err := s.renew(ctx); err != nil {
 			return "", err
 		}
@@ -334,13 +336,15 @@ func untilReset(h http.Header) time.Duration {
 	return time.Duration(seconds+1) * time.Second
 }
 
+// linkForm matches one link and its parameters. An address may contain commas.
+var linkForm = regexp.MustCompile(`<([^>]*)>([^<]*)`)
+
 // nextLink finds the next page in the Link headers.
 func nextLink(h http.Header) string {
 	for _, line := range h.Values("Link") {
-		for _, link := range strings.Split(line, ",") {
-			address, rest, ok := strings.Cut(strings.TrimSpace(link), ">")
-			if ok && strings.HasPrefix(address, "<") && strings.Contains(rest, `rel="next"`) {
-				return address[1:]
+		for _, link := range linkForm.FindAllStringSubmatch(line, -1) {
+			if strings.Contains(link[2], `rel="next"`) {
+				return link[1]
 			}
 		}
 	}

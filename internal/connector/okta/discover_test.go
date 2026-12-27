@@ -73,6 +73,10 @@ func TestDiscover(t *testing.T) {
 	if k := apps[oktasim.Reports].Credentials; len(k) != 1 || k[0].Kind != connector.Certificate || k[0].DisplayName != "reports-2025" {
 		t.Errorf("public keys: %+v", k)
 	}
+	sim.Org.JWKS[oktasim.Reports][0]["id"] = nil
+	if again, gaps, err := scan(t, c, target); err != nil || len(gaps) != 0 || len(again[oktasim.Reports].Credentials) != 1 {
+		t.Errorf("a key without an ID: %v %v", gaps, err)
+	}
 	if len(apps[oktasim.Phone].Credentials) != 0 || len(apps[oktasim.Bookmark].Credentials) != 0 {
 		t.Error("credentials where there are none")
 	}
@@ -141,7 +145,7 @@ func TestDiscoverReportsWhatItCouldNotRead(t *testing.T) {
 		{"keys refused", path(oktasim.Reports, "credentials/jwks"), 403, callJWKS},
 		{"details not found, application still there", path(oktasim.Portal, "credentials/secrets"), 404, callSecrets},
 		{"groups broken", path(oktasim.Payroll, "groups"), 500, callGroups},
-		{"groups not allowed", path(oktasim.Payroll, "groups"), 403, ""},
+		{"groups refused for one", path(oktasim.Payroll, "groups"), 403, callGroups},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sim, c, target := setup(t)
@@ -238,12 +242,56 @@ func TestDiscoverOddRecords(t *testing.T) {
 	o.Groups[oktasim.Payroll] = append(o.Groups[oktasim.Payroll], o.Groups[oktasim.Payroll][0])
 
 	apps, gaps, err := scan(t, c, target)
-	if err != nil || len(apps) != 8 || len(gaps) != 1 || gaps[0].Reason != unusableID {
+	if err != nil || len(apps) != 8 || len(gaps) != 2 || gaps[0].Reason != unusableID || gaps[1].Call != callKeys {
 		t.Fatalf("%d applications, %v %v", len(apps), gaps, err)
 	}
 	travel := apps[oktasim.Travel].Credentials
 	if len(travel) != 1 || travel[0].Thumbprint != "" || travel[0].ExpiresAt.IsZero() || travel[0].Signing != nil {
 		t.Errorf("a certificate that cannot be read: %+v", travel)
+	}
+}
+
+// Okta can answer a lack of permission with an empty list. If that passed for a
+// complete scan, every certificate would be marked as missing.
+func TestDiscoverMissingCertificateIsAGap(t *testing.T) {
+	for name, change := range map[string]func(*oktasim.Org){
+		"none listed":            func(o *oktasim.Org) { o.Keys[oktasim.Payroll] = nil },
+		"current one not listed": func(o *oktasim.Org) { o.Keys[oktasim.Payroll] = o.Keys[oktasim.Payroll][1:] },
+		"no readable expiry": func(o *oktasim.Org) {
+			o.Keys[oktasim.Payroll][1]["x5c"] = []string{"AAAA"}
+			o.Keys[oktasim.Payroll][1]["expiresAt"] = "soon"
+		},
+	} {
+		sim, c, target := setup(t)
+		sim.Org = oktasim.Example()
+		change(sim.Org)
+		if apps, gaps, err := scan(t, c, target); err != nil || len(apps) != 8 || len(gaps) != 1 || gaps[0].Call != callKeys {
+			t.Errorf("%s: %v %v", name, gaps, err)
+		}
+	}
+}
+
+// Groups refused for one application, after others were shown, are not an
+// optional detail that nobody has permission for.
+func TestDiscoverGroupsRefusedLater(t *testing.T) {
+	sim, c, target := setup(t)
+	sim.Fail = func(p string) int {
+		if p == "/api/v1/apps/"+oktasim.Portal+"/groups" {
+			return 403
+		}
+		return 0
+	}
+	if _, gaps, err := scan(t, c, target); err != nil || len(gaps) != 1 || gaps[0].Call != callGroups {
+		t.Errorf("%v %v", gaps, err)
+	}
+	sim.Fail = func(p string) int {
+		if strings.HasSuffix(p, "/groups") {
+			return 403
+		}
+		return 0
+	}
+	if _, gaps, err := scan(t, c, target); err != nil || len(gaps) != 0 {
+		t.Errorf("without the permission: %v %v", gaps, err)
 	}
 }
 

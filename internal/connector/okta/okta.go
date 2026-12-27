@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,7 +101,9 @@ const (
 // super administrator can list what an application was granted, and Keyphoenix
 // must not be one, so the test asks for each of these and expects a refusal.
 var writeScopes = []string{"okta.apps.manage", "okta.appGrants.manage", "okta.roles.manage", "okta.users.manage",
-	"okta.groups.manage", "okta.policies.manage", "okta.apiTokens.manage", "okta.idps.manage", "okta.authorizationServers.manage"}
+	"okta.groups.manage", "okta.policies.manage", "okta.apiTokens.manage", "okta.idps.manage", "okta.authorizationServers.manage",
+	"okta.clients.manage", "okta.orgs.manage", "okta.sessions.manage", "okta.eventHooks.manage", "okta.inlineHooks.manage",
+	"okta.trustedOrigins.manage", "okta.networkZones.manage", "okta.authenticators.manage"}
 
 // anyItem decodes nothing: a check needs to know that a call works, not what it
 // returns.
@@ -123,26 +126,41 @@ func (c *Connector) Check(ctx context.Context, t connector.Target) []connector.C
 	s, err := c.signIn(ctx, client, t, readApps)
 	if err != nil {
 		signin.Outcome, signin.Detail = connector.Failed, explainSignIn(err)
+	} else if s.scheme == "Bearer" {
+		signin.Outcome, signin.Detail = connector.Attention, "Okta accepted the key, but whoever obtained one of its tokens could use it. Turn on “Require Demonstrating Proof of Possession (DPoP)” on the application's General tab."
 	}
 
 	self := "/api/v1/apps/" + t.Config["client_id"]
+	keysOf := self // an application whose certificates can be read as a test
 	credentials := t.Config["client_credentials"] == "true"
 	probes := []probe{
 		{Check: connector.Check{ID: "applications", Name: "Applications", Purpose: "Lists applications and which certificate each one signs with.",
 			Call: "GET /api/v1/apps", Permission: readApps, Required: true, DocsURL: docs + "tags/application/other/listapplications"},
 			run: func(ctx context.Context) (connector.CheckOutcome, string, error) {
-				var found []anyItem
-				if _, err := s.get(ctx, "https://"+s.host+"/api/v1/apps?limit=1&includeNonDeleted=true", &found); err != nil {
+				var found []app
+				if _, err := s.get(ctx, "https://"+s.host+"/api/v1/apps?limit=200&includeNonDeleted=true", &found); err != nil {
 					return "", "", err
 				}
 				if len(found) == 0 {
 					return "", "", errEmpty // there is at least Keyphoenix's own
 				}
+				if i := slices.IndexFunc(found, func(a app) bool { return a.signs() && a.ID != "" }); i >= 0 {
+					keysOf = "/api/v1/apps/" + string(found[i].ID)
+				}
 				return connector.Passed, "Okta answered the request.", nil
 			}},
 		{Check: connector.Check{ID: "saml_certificates", Name: "Signing certificates", Purpose: "Reads the certificates of an application and when they expire.",
 			Call: "GET /api/v1/apps/{id}/credentials/keys", Permission: readApps, Required: true, DocsURL: docs + "tag/ApplicationCredentials/"},
-			path: self + "/credentials/keys"},
+			run: func(ctx context.Context) (connector.CheckOutcome, string, error) {
+				var keys []signingKey
+				if _, err := s.get(ctx, "https://"+s.host+keysOf+"/credentials/keys", &keys); err != nil {
+					return "", "", err
+				}
+				if len(keys) == 0 && keysOf != self {
+					return connector.MissingPermission, "Okta listed no certificate for an application that must have one. The administrator role may not show them.", nil
+				}
+				return connector.Passed, "Okta answered the request.", nil
+			}},
 		{Check: connector.Check{ID: "own_access", Name: "Keyphoenix's own access", Purpose: "Asks Okta for permission to make changes, and expects a refusal. Okta's System Log shows these refused requests.",
 			Call: "POST /oauth2/v1/token", Required: true, DocsURL: "https://developer.okta.com/docs/api/oauth2/"},
 			run: func(ctx context.Context) (connector.CheckOutcome, string, error) { return ownAccess(ctx, s) }},
@@ -180,6 +198,9 @@ func (c *Connector) Check(ctx context.Context, t connector.Target) []connector.C
 		if callErr != nil {
 			p.Outcome, p.Detail = explain(callErr)
 		}
+		if p.ID == "own_role" && p.Outcome == connector.Failed && callErr == nil {
+			p.Required = true // a role that must not be used, as opposed to one that could not be read
+		}
 		out = append(out, p.Check)
 	}
 	return out
@@ -206,8 +227,9 @@ func ownAccess(ctx context.Context, s *session) (connector.CheckOutcome, string,
 	return connector.Passed, fmt.Sprintf("Okta refused all %d permissions to make changes.", len(writeScopes)), nil
 }
 
-// ownRole reads the role that Keyphoenix was assigned. The scopes already keep
-// it from changing anything, so a broad role is a warning and not a failure.
+// ownRole reads the role that Keyphoenix was assigned. The scopes should already
+// keep it from changing anything, but not every scope can be tested, so a role
+// that may change everything is refused. Any other broad one is a warning.
 func ownRole(ctx context.Context, s *session) (connector.CheckOutcome, string, error) {
 	s, err := s.as(ctx, readRoles)
 	var ae *apiError
@@ -225,6 +247,11 @@ func ownRole(ctx context.Context, s *session) (connector.CheckOutcome, string, e
 			return connector.MissingPermission, "Okta does not let this role see role assignments. Add the permission “View roles, resources, and admin assignments”, or check the application's Admin roles tab yourself.", nil
 		}
 		return "", "", err
+	}
+	for _, r := range roles {
+		if r.Type == "SUPER_ADMIN" || r.Type == "ORG_ADMIN" {
+			return connector.Failed, "Keyphoenix must not be able to change anything. Replace its administrator role (" + r.Type + ") with a custom role that can only view applications.", nil
+		}
 	}
 	for _, r := range roles {
 		if r.Type != "CUSTOM" && r.Type != "READ_ONLY_ADMIN" {

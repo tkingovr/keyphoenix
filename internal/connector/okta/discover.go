@@ -3,8 +3,10 @@ package okta
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -154,12 +156,13 @@ type group struct {
 }
 
 type discovery struct {
-	s        *session
-	secrets  bool
-	noGroups bool // Okta refused to show them, so they stay unknown
-	emit     func(connector.Application) error
-	gaps     []connector.Gap
-	failures int
+	s         *session
+	secrets   bool
+	sawGroups bool // Okta showed those of at least one application
+	noGroups  bool // Okta refused from the start, so they stay unknown
+	emit      func(connector.Application) error
+	gaps      []connector.Gap
+	failures  int
 }
 
 // Discover implements connector.Discoverer. It makes one request at a time:
@@ -299,7 +302,7 @@ func (d *discovery) application(ctx context.Context, a app, sharing []app) (conn
 				return out, err
 			}
 		}
-		d.certificates(&out, a, keys)
+		d.certificates(&out, a, keys, err == nil)
 		out.Dependencies = shared(a, sharing)
 	}
 	// A public client, such as an app on a phone, can hold neither.
@@ -321,6 +324,10 @@ func (d *discovery) application(ctx context.Context, a app, sharing []app) (conn
 			}
 		}
 		for _, k := range keys {
+			if k.ID == "" && k.KeyID != "" {
+				sum := sha256.Sum256([]byte(k.KeyID)) // whoever added the key chose its name
+				k.ID = okID("kid-" + hex.EncodeToString(sum[:16]))
+			}
 			d.add(&out, a.ID, connector.Credential{Kind: connector.Certificate, ExternalID: string(k.ID), DisplayName: named(cmp.Or(k.KeyID, "Public key"), k.Status),
 				ValidFrom: k.Created.Time, SourceCall: callJWKS})
 		}
@@ -348,16 +355,24 @@ func (d *discovery) add(out *connector.Application, id okID, c connector.Credent
 	}
 }
 
-func (d *discovery) certificates(out *connector.Application, a app, keys []signingKey) {
+func (d *discovery) certificates(out *connector.Application, a app, keys []signingKey, complete bool) {
 	current := a.Credentials.Signing.KeyID
 	// If Okta names none, or one that it does not list, that stays unknown.
 	known := current != "" && slices.ContainsFunc(keys, func(k signingKey) bool { return k.KeyID == current })
+	// Such an application always has a certificate. Okta can answer a lack of
+	// permission with an empty list, which must not pass for a removal.
+	if complete && (len(keys) == 0 || current != "" && !known) {
+		d.gap(callKeys, a.ID, "Okta did not list the certificate that this application signs with.")
+	}
 	for _, k := range keys {
 		c := connector.Credential{Kind: connector.SAMLCertificate, ExternalID: string(k.KeyID), ValidFrom: k.Created.Time, ExpiresAt: k.ExpiresAt.Time, SourceCall: callKeys}
 		// The certificate itself is better evidence than what is said about it:
 		// it is what the other side checks.
 		if cert := parse(k.Chain); cert != nil {
 			c.Thumbprint, c.ValidFrom, c.ExpiresAt = selfcert.Thumbprint(cert), cert.NotBefore, cert.NotAfter
+		}
+		if c.ExpiresAt.IsZero() {
+			d.gap(callKeys, a.ID, "Okta sent a certificate without a readable expiry date.")
 		}
 		if known {
 			signs := k.KeyID == current
@@ -402,10 +417,12 @@ func (d *discovery) groups(ctx context.Context, out *connector.Application, id o
 		return nil
 	}
 	groups, err := list[group](ctx, d.s, d.api("/apps/"+string(id)+"/groups?limit=200&expand=group"))
-	if status(err) == http.StatusForbidden {
-		d.noGroups = true
+	if status(err) == http.StatusForbidden && !d.sawGroups {
+		d.noGroups = true // an optional detail without permission, which is no gap
 		return nil
-	} else if err != nil {
+	}
+	d.sawGroups = d.sawGroups || err == nil
+	if err != nil {
 		if err := d.failed(ctx, callGroups, id, err); err != nil {
 			return err
 		}
