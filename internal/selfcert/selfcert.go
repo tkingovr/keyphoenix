@@ -5,9 +5,14 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1" //nolint:gosec // Entra identifies certificates by SHA-1 thumbprint; nothing is protected by it.
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/big"
 	"strings"
 	"time"
 
@@ -44,4 +49,29 @@ func New(name string, now time.Time) (*connector.Identity, error) {
 func Thumbprint(cert *x509.Certificate) string {
 	sum := sha1.Sum(cert.Raw)
 	return strings.ToUpper(hex.EncodeToString(sum[:]))
+}
+
+// JWK is a public key in the form of RFC 7517.
+type JWK struct {
+	Type      string `json:"kty"`
+	Use       string `json:"use"`
+	Algorithm string `json:"alg"`
+	KeyID     string `json:"kid"`
+	Modulus   string `json:"n"`
+	Exponent  string `json:"e"`
+}
+
+// PublicJWK returns a certificate's public key. The key ID is the key's own
+// thumbprint (RFC 7638), so it never has to be stored or entered.
+func PublicJWK(cert *x509.Certificate) (JWK, error) {
+	key, ok := cert.PublicKey.(*rsa.PublicKey)
+	if !ok {
+		return JWK{}, errors.New("not an RSA key")
+	}
+	k := JWK{Type: "RSA", Use: "sig", Algorithm: "RS256",
+		Modulus:  base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+		Exponent: base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}
+	sum := sha256.Sum256(fmt.Appendf(nil, `{"e":"%s","kty":"RSA","n":"%s"}`, k.Exponent, k.Modulus))
+	k.KeyID = base64.RawURLEncoding.EncodeToString(sum[:])
+	return k, nil
 }

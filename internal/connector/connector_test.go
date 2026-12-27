@@ -119,6 +119,25 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+// Settings that are not GUIDs need a rule, or free text could hold a secret.
+func TestTextSettingsNeedARule(t *testing.T) {
+	d := declare(nil)
+	d.Fields = []Field{{Key: "id", Label: "ID", Format: "text", Example: "abc", Valid: func(s string) bool { return s == "aBc" }}, {Key: "host", Label: "Host", Format: "host", Example: "a.example"}}
+	if _, err := NewRegistry(fake{d: d}); err == nil {
+		t.Error("a host without a rule was accepted")
+	}
+	d.Fields = d.Fields[:1]
+	if _, err := NewRegistry(fake{d: d}); err != nil {
+		t.Error(err)
+	}
+	if got, err := CleanConfig(d, map[string]string{"id": " aBc "}); err != nil || got["id"] != "aBc" {
+		t.Errorf("%v %v", got, err)
+	}
+	if _, err := CleanConfig(d, map[string]string{"id": "canary"}); err == nil || strings.Contains(err.Error(), "canary") {
+		t.Errorf("refusal: %v", err)
+	}
+}
+
 func TestCleanConfig(t *testing.T) {
 	d := Descriptor{Fields: []Field{{Key: "id", Label: "ID", Format: "guid", Required: true}, {Key: "on", Label: "On", Format: "boolean"}}}
 	got, err := CleanConfig(d, map[string]string{"id": " 7A9C1B7E-0000-4000-8000-1234567890AB "})

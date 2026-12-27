@@ -245,10 +245,12 @@ paths:
       - {name: id, in: path, required: true, schema: {type: string}}
       - {name: certificate, in: path, required: true, schema: {type: string}}
     get:
-      summary: Download a public certificate
+      summary: Download a public certificate, or its public key
+      description: >-
+        A connector with `public_key_only` gets a JSON Web Key instead of the certificate.
       x-permission: "view"
       responses:
-        '200': {description: The certificate, content: {application/x-pem-file: {schema: {type: string}}}}
+        '200': {description: The certificate or key, content: {application/x-pem-file: {schema: {type: string}}, application/jwk+json: {schema: {type: object}}}}
         default: {$ref: '#/components/responses/Error'}
   /audit/events:
     get:
@@ -402,6 +404,7 @@ components:
         description: {type: string}
         demonstration: {type: boolean, description: Its data is made up.}
         uses_certificate: {type: boolean}
+        public_key_only: {type: boolean, description: 'The provider takes a JSON Web Key, not a certificate.'}
         fields: {type: array, items: {$ref: '#/components/schemas/Field'}}
         capabilities: {type: array, items: {$ref: '#/components/schemas/Capability'}}
     Field:
@@ -410,7 +413,8 @@ components:
         key: {type: string}
         label: {type: string}
         help: {type: string}
-        format: {type: string, enum: [guid, boolean]}
+        format: {type: string, enum: [guid, boolean, host, text]}
+        example: {type: string, description: For host and text.}
         fixed: {type: boolean, description: Cannot change once the connection exists.}
         required: {type: boolean}
     Capability:

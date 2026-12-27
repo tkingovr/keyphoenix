@@ -290,6 +290,16 @@ Code review and Go test run against commit `b98c662` of PR 2, on simulated Entra
 | K20 | Partly | Built in stage 2. Only a complete scan marks records as missing; a gap, failure, timeout or suddenly empty answer marks none (`TestChangesBetweenScans`, `TestScansThatFail`). Scans that died are given up (`TestQueue`). Proven with simulated data only. Alerts for failed scans and stale data are not built |
 | K21 | Partly | A read identity that can write, holds a permission Keyphoenix cannot recognize, or holds any Entra role fails the connection test, which every scan runs first (`TestCheckOutcomes`, `TestReadOnlyNames`, `TestEntraRoleIsRefused`, `TestOwnAccessReadsEveryPage`). Roles that reach the identity through a group are not read. Own-certificate expiry alerts are not built |
 
+### Okta discovery, 27 December 2026
+
+| Threat | What was done |
+|---|---|
+| C2, C3. The address comes from a person, not from the code | Only one name directly under `okta.com`, `oktapreview.com` or `okta-emea.com`, checked when entered and again before each sign-in. The connection can reach no other host. Next-page links must match it (`TestSettings`, `TestStoredAddressIsCheckedAgain`, `TestTokenStaysInTheOrg`) |
+| C5. Lost access looks like deleted credentials | Okta answers an application without a role with an empty success. That fails the test, and a scan reports a gap (`TestCheckOutcomes`, `TestOktaConnectionFromStartToFinish`). A role narrowed to some applications cannot be detected |
+| C6. Okta can return whole client secrets | No structure has a place for the value, its last characters or its hash. The permission that shows them is off by default and explained where it is turned on (`TestDiscoverWithoutClientCredentials`) |
+| K21. The identity can change something | The test asks for nine scopes that allow changes and fails unless Okta refuses all of them (`TestOwnAccess`). Any other scope that allows changes stays unnoticed |
+| Theft of an access token | Tokens are bound to a key that exists only in the worker's memory, unless the application in Okta turns that off |
+
 K3 applies once single sign-on exists. Nothing found in this check blocks stage 1 from merging. Key rotation (R14) and separate database logins (R17) are now built. A second factor or single sign-on (R15) must land before stage 3 enables any write.
 
 ## 7. Write access to Entra

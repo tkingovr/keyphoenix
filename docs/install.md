@@ -34,7 +34,7 @@ If PostgreSQL runs on another computer, require TLS with `sslmode=verify-full` i
 
 ## Outgoing connections
 
-Keyphoenix connects only to `login.microsoftonline.com` and `graph.microsoft.com`, on port 443. It ignores proxy settings, because a proxy would hide the final address from its safety check. A network that allows outgoing traffic only through a proxy is not supported yet. Neither are Microsoft's national clouds.
+Keyphoenix connects only to the providers you set up, on port 443: `login.microsoftonline.com` and `graph.microsoft.com` for Entra, and your org's own address, such as `example.okta.com`, for Okta. It ignores proxy settings, because a proxy would hide the final address from its safety check. A network that allows outgoing traffic only through a proxy is not supported yet. Neither are Microsoft's national clouds.
 
 ## Back up
 

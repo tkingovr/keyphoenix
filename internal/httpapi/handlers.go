@@ -214,6 +214,16 @@ func (s *Server) downloadCertificate(r *request) (any, error) {
 	}
 	for _, x := range c.Certificates {
 		if x.ID == r.PathValue("certificate") {
+			if conn, ok := s.Registry.Get(c.Connector); ok && conn.Describe().PublicKeyOnly {
+				key, err := x.JWK()
+				if err != nil {
+					return nil, err
+				}
+				r.w.Header().Set("Content-Type", "application/jwk+json")
+				r.w.Header().Set("Content-Disposition", `attachment; filename="keyphoenix-`+x.Thumbprint[:8]+`.json"`)
+				_, err = r.w.Write(key)
+				return written{}, err
+			}
 			r.w.Header().Set("Content-Type", "application/x-pem-file")
 			r.w.Header().Set("Content-Disposition", `attachment; filename="keyphoenix-`+x.Thumbprint[:8]+`.cer"`)
 			_, err := r.w.Write(x.PEM())

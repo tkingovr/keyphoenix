@@ -4,6 +4,7 @@ package connection
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/audit"
 	"github.com/tkingovr/keyphoenix/internal/auth"
 	"github.com/tkingovr/keyphoenix/internal/connector"
+	"github.com/tkingovr/keyphoenix/internal/selfcert"
 	"github.com/tkingovr/keyphoenix/internal/store"
 )
 
@@ -38,6 +40,19 @@ type Certificate struct {
 // PEM returns the public certificate in the form Entra accepts.
 func (c Certificate) PEM() []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.der})
+}
+
+// JWK returns the public key alone, in the form Okta accepts.
+func (c Certificate) JWK() ([]byte, error) {
+	cert, err := x509.ParseCertificate(c.der)
+	if err != nil {
+		return nil, err
+	}
+	key, err := selfcert.PublicJWK(cert)
+	if err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(key, "", "  ")
 }
 
 // CheckRun is the result of testing a connection.

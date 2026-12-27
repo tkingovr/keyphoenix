@@ -14,6 +14,8 @@ Open-source, self-hosted lifecycle management for application credentials. The f
 
 The Entra connection follows Microsoft's documentation and is tested against a simulator. **It has not been proven against a real tenant.** [docs/entra-graph-calls.md](docs/entra-graph-calls.md) tracks this call by call.
 
+Okta can be scanned too, for SAML certificates and, if you choose, client secrets. That is equally unproven: see [docs/okta-calls.md](docs/okta-calls.md).
+
 ## Try it
 
 You need Docker with Compose, and `openssl`.
@@ -42,6 +44,7 @@ To serve other people, back up or upgrade, read [docs/install.md](docs/install.m
 - [Architecture and data model](docs/architecture.md)
 - [Connectors](docs/connectors.md)
 - [Microsoft Graph calls](docs/entra-graph-calls.md)
+- [Okta calls](docs/okta-calls.md)
 - [Threat model](docs/THREAT_MODEL.md)
 - [Market analysis](MARKET_ANALYSIS.md)
 - API: [openapi.yaml](internal/httpapi/openapi.yaml), also served at `/api/v1/openapi.yaml`

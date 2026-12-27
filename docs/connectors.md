@@ -28,13 +28,14 @@ A connector links Keyphoenix to one kind of provider. Connectors are compiled in
 - `Registry.Discover` stops a scan that returns a kind of record the connector did not declare.
 - It also stops one with an unusable identifier, or that lists the same credential, owner or dependency twice for one application.
 - A scan tests the connection first and stops if a required check fails.
-- Settings are identifiers in a fixed format. There is no free-text setting that could hold a secret.
+- Settings are identifiers in a fixed format. There is no free-text setting that could hold a secret. A connector that needs its own format supplies a rule and an example, and cannot be registered without them.
 
 ## Today
 
 | Connector | Discovery, metadata, dependencies | Changes | Health |
 |---|---|---|---|
 | Microsoft Entra ID | Not built; tests its connection | Read-only | Not built |
+| Okta | SAML certificates supported; client secrets and public keys only if chosen; metadata and dependencies partial. [What it finds](okta-calls.md#what-a-scan-finds). Not proven against a real org | Read-only | Not built |
 | Demonstration | Supported, with made-up data | Read-only | Not built |
 
 Scans save what discovery finds. See [how scans work](architecture.md#scans).
@@ -50,7 +51,7 @@ Scans save what discovery finds. See [how scans work](architecture.md#scans).
 ## Add one
 
 1. Implement `Connector`, and `Discoverer` if it can list credentials.
-2. Reach the provider through `netguard.Client` with fixed host names.
+2. Reach the provider through `netguard.Client` with fixed host names. If each customer has its own address, accept only names under the provider's domains, and check the stored address again before signing in.
 3. Decode only the fields you need. Never pass on provider error messages.
 4. Follow the promises above about gaps and failures.
 5. Call `connectortest.Run` in its tests, and register it in `cmd/keyphoenix`.
