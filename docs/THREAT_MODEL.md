@@ -311,6 +311,8 @@ Reviewed separately before merging. The review found no way for a token or secre
 | C2, C3. A vault's name or next-page link steers a token elsewhere | The host is made from a checked name and always ends in `.vault.azure.net`. Each vault gets a client that reaches only it. Links must match it (`TestTokenStaysWithItsHost`, `TestVaultIdentifiers`, `TestClientsAreLimitedToTheirHost`) |
 | C5. Lost access looks like deleted secrets | An unreadable vault or list is a gap, an answer without a list is an error, and no vault at all fails the test (`TestDiscoverGaps`, `TestDiscoverFailures`, `TestKeyVaultConnectionFromStartToFinish`). A role narrowed to some vaults cannot be detected |
 
+Reviewed separately before merging. The review found no way for a value or token to leave, and no way to steer a token to another host. Its five smaller findings are fixed: many closed vaults could end a scan, a certificate could briefly be listed as a secret, a next-page link was held to its host but not to its list, a loop of links could fill the memory, and a certificate without a date kept scans partial.
+
 K3 applies once single sign-on exists. Nothing found in this check blocks stage 1 from merging. Key rotation (R14) and separate database logins (R17) are now built. A second factor or single sign-on (R15) must land before stage 3 enables any write.
 
 ## 7. Write access to Entra

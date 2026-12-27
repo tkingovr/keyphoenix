@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -196,7 +197,7 @@ func TestDiscoverGaps(t *testing.T) {
 		{"strange name", "without a usable identifier", 1, 5, func(s *sim) {
 			s.Vaults[0].Items["keys"] = append(s.Vaults[0].Items["keys"], keyvaultsim.Item{Name: "../secrets/x"})
 		}},
-		{"certificate without expiry", "readable expiry", 1, 5, func(s *sim) { s.Vaults[0].Items["certificates"][0].Till = time.Time{} }},
+		{"role without view of contents", "does not show what the vault holds", 2, 0, func(s *sim) { s.DataActions = nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, c, target := setup(t)
@@ -228,6 +229,33 @@ func TestVaultWithExcessAccessIsNotContacted(t *testing.T) {
 	}
 }
 
+// Vaults that refuse Keyphoenix are gaps, however many there are.
+func TestManyRefusalsDoNotEndTheScan(t *testing.T) {
+	s, c, target := setup(t)
+	for i := range 150 {
+		s.Vaults = append(s.Vaults, &keyvaultsim.Vault{Name: fmt.Sprintf("closed-%d", i), Group: "rg", Refuses: "ForbiddenByFirewall"})
+	}
+	if apps, gaps, err := discover(c, target); err != nil || len(gaps) != 150 || len(apps) != 153 {
+		t.Errorf("%d vaults, %d gaps, %v", len(apps), len(gaps), err)
+	}
+}
+
+// While certificates cannot be read, their secrets and keys must not be listed
+// as something of their own: they would seem deleted later.
+func TestCertificatesThatCannotBeRead(t *testing.T) {
+	s, c, target := setup(t)
+	s.Vaults[0].NoCertificates = true
+	apps, gaps, err := discover(c, target)
+	if err != nil || len(gaps) != 1 {
+		t.Fatal(gaps, err)
+	}
+	for _, cr := range apps["contoso-payments"].Credentials {
+		if strings.HasSuffix(cr.ExternalID, "/checkout-tls") {
+			t.Errorf("listed %s", cr.ExternalID)
+		}
+	}
+}
+
 func TestDeletedVaultIsNoGap(t *testing.T) {
 	s, c, target := setup(t)
 	s.Vaults[0].Hidden = true
@@ -252,7 +280,8 @@ func TestDiscoverFailures(t *testing.T) {
 // A next-page link comes from the answer, so it could name any address.
 func TestTokenStaysWithItsHost(t *testing.T) {
 	for _, next := range []string{"https://evil.example/secrets", "http://contoso-payments.vault.azure.net/secrets", "https://x@contoso-payments.vault.azure.net/secrets",
-		"https://contoso-payments.vault.azure.net:8443/secrets", "https://contoso-payments.vault.azure.net.evil.example/", "https://contoso-legacy.vault.azure.net/secrets"} {
+		"https://contoso-payments.vault.azure.net:8443/secrets", "https://contoso-payments.vault.azure.net.evil.example/", "https://contoso-legacy.vault.azure.net/secrets",
+		"https://contoso-payments.vault.azure.net/secrets/sql-password", "https://contoso-payments.vault.azure.net/keys/../secrets/sql-password"} {
 		s, c, target := setup(t)
 		s.Vaults = s.Vaults[:1]
 		s.PageSize, s.Next = 2, next
@@ -260,6 +289,16 @@ func TestTokenStaysWithItsHost(t *testing.T) {
 		if err != nil || len(gaps) != 1 || !strings.Contains(gaps[0].Reason, "does not trust") {
 			t.Errorf("%s: %v, %v", next, gaps, err)
 		}
+	}
+}
+
+func TestEndlessPages(t *testing.T) {
+	s, c, target := setup(t)
+	s.Vaults = s.Vaults[:1]
+	s.PageSize, s.Next = 1, "https://contoso-payments.vault.azure.net:443/secrets?api-version=2025-07-01&$skiptoken=1"
+	s.Vaults[0].Items = map[string][]keyvaultsim.Item{"secrets": {{Name: "a"}, {Name: "b"}, {Name: "c"}}}
+	if _, gaps, err := discover(c, target); err != nil || len(gaps) != 1 || !strings.Contains(gaps[0].Reason, "more pages") {
+		t.Error(gaps, err)
 	}
 }
 

@@ -57,6 +57,7 @@ Each entry shows the **current version**. After a renewal it keeps its place and
 - Does the list of permissions show the data actions of roles assigned higher up, and through groups? Keyphoenix's refusal of too much access depends on it.
 - Does version 2026-02-01 of the vault list look like the documented 2024-11-01?
 - Does a certificate always mark its secret and key as `managed`? If not, it would show up three times.
+- Does a certificate that was never issued appear in the list? It would show an unknown expiry date.
 - Does an empty vault answer with an empty list? An answer without a list counts as unreadable.
 - Which codes come with a refusal by a firewall, a role or an access policy? Microsoft documents only `ForbiddenByFirewall`. Keyphoenix explains the ones [people report](https://learn.microsoft.com/en-us/troubleshoot/azure/private-link/troubleshoot-403-access-denied-private-endpoint) and shows the code for the rest.
 

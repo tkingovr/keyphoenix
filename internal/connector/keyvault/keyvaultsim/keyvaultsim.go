@@ -56,12 +56,13 @@ type Vault struct {
 	Name, Group string
 	// Policies turns on access policies in place of Azure roles, and holds what
 	// they allow ObjectID, such as "list". Nil means that there is none for it.
-	UsesPolicies bool
-	Policies     []string
-	Private      bool   // public network access is turned off
-	Refuses      string // inner code of a refusal by the network
-	Offline      bool   // no connection can be made
-	Hidden       bool   // listed, but deleted a moment later
+	UsesPolicies   bool
+	Policies       []string
+	Private        bool   // public network access is turned off
+	Refuses        string // inner code of a refusal by the network
+	Offline        bool   // no connection can be made
+	Hidden         bool   // listed, but deleted a moment later
+	NoCertificates bool   // refuses only the list of certificates
 	// Items by collection: certificates, secrets and keys.
 	Items map[string][]Item
 }
@@ -297,6 +298,9 @@ func (s *Sim) vault(r *http.Request, v *Vault) (int, any) {
 		needed = "Microsoft.KeyVault/vaults/secrets/readMetadata/action"
 	}
 	if !v.UsesPolicies && !slices.Contains(s.DataActions, needed) {
+		return refuse(403, "Forbidden", "ForbiddenByRbac")
+	}
+	if c == "certificates" && v.NoCertificates {
 		return refuse(403, "Forbidden", "ForbiddenByRbac")
 	}
 	host := r.URL.Host

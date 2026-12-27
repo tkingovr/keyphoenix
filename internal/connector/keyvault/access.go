@@ -96,6 +96,7 @@ func (v *vault) excess(ctx context.Context, arm *site, subscription string) (exc
 			excess = append(excess, what)
 		}
 	}
+	sees := false
 	for _, g := range granted {
 		for _, a := range g.Actions {
 			if l := strings.ToLower(a); !strings.HasSuffix(l, "/read") && !slices.Contains(harmless, l) {
@@ -107,7 +108,11 @@ func (v *vault) excess(ctx context.Context, arm *site, subscription string) (exc
 			if l != readMetadata && !(strings.HasPrefix(l, "microsoft.keyvault/") && strings.HasSuffix(l, "/read")) {
 				add(a)
 			}
+			sees = sees || strings.HasPrefix(l, "microsoft.keyvault/")
 		}
+	}
+	if v.Properties.RBAC && !sees {
+		problem = "Keyphoenix's role there does not show what the vault holds. Assign the role " + reader + " to its application."
 	}
 	if !v.Properties.RBAC {
 		self, err := arm.self(ctx)

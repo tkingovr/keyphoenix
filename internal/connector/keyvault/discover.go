@@ -30,7 +30,8 @@ const (
 	callPermissions = "GET {vault}/providers/Microsoft.Authorization/permissions"
 )
 
-// maxFailures ends a scan that keeps failing.
+// maxFailures ends a scan when so many requests in a row fail. A refusal does
+// not count: it concerns one vault, and comes at once.
 const maxFailures = 100
 
 // collection is one of the three lists in a vault. Certificates come first,
@@ -178,8 +179,12 @@ func (d *discovery) failed(call, vault string, err error) error {
 	}
 	_, reason := explain(err)
 	d.gap(call, vault, reason)
+	var ae *apiError
+	if errors.As(err, &ae) && ae.Status == http.StatusForbidden {
+		return nil
+	}
 	if d.failures++; d.failures >= maxFailures {
-		return &connector.Failure{Reason: fmt.Sprintf("Keyphoenix stopped after %d requests to Azure failed. The last one: %s", d.failures, reason)}
+		return &connector.Failure{Reason: fmt.Sprintf("Keyphoenix stopped after %d requests to Azure in a row failed. The last one: %s", d.failures, reason)}
 	}
 	return nil
 }
@@ -226,6 +231,7 @@ func (d *discovery) vault(ctx context.Context, v *vault) (connector.Application,
 	}
 
 	contents := d.arm.at(v.host())
+	// Certificates seen, or nil if their list could not be read in full.
 	certificates := map[string]bool{}
 	for _, c := range collections {
 		items, err := list[item](ctx, contents, c.address(v))
@@ -234,8 +240,14 @@ func (d *discovery) vault(ctx context.Context, v *vault) (connector.Application,
 				return out, err
 			}
 		}
+		if err == nil {
+			d.failures = 0
+		}
 		for _, i := range items {
 			d.add(&out, v, c, i, certificates)
+		}
+		if err != nil && c.kind == connector.Certificate {
+			certificates = nil
 		}
 		if err != nil && !onlyThis(err) {
 			break // the others would fail in the same way
@@ -259,8 +271,11 @@ func (d *discovery) add(out *connector.Application, v *vault, c collection, i it
 	id := strings.ToLower(name) // Azure does not tell upper from lower case
 	if c.kind == connector.Certificate {
 		certificates[id] = true
-	} else if i.Managed && certificates[id] {
-		return // the same certificate, seen as a secret or a key
+	} else if i.Managed && (certificates == nil || certificates[id]) {
+		// The same certificate, seen as a secret or a key. If certificates could
+		// not be read, it probably is one: listing it now would make it look
+		// deleted once they can be read.
+		return
 	}
 	cred := connector.Credential{Kind: c.kind, ExternalID: c.path + "/" + id, DisplayName: name, SourceCall: c.call(),
 		ValidFrom: moment(i.Attributes.NotBefore), ExpiresAt: moment(i.Attributes.Expires)}
@@ -273,9 +288,6 @@ func (d *discovery) add(out *connector.Application, v *vault, c collection, i it
 	if c.kind == connector.Certificate {
 		if b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(i.Thumbprint, "=")); err == nil && len(b) == 20 {
 			cred.Thumbprint = strings.ToUpper(hex.EncodeToString(b))
-		}
-		if cred.ExpiresAt.IsZero() {
-			d.gap(c.call(), v.Name, "Azure sent the certificate "+name+" without a readable expiry date.")
 		}
 	}
 	if !slices.ContainsFunc(out.Credentials, func(o connector.Credential) bool { return o.ExternalID == cred.ExternalID }) {

@@ -28,6 +28,8 @@ const (
 	maxResponse = 16 << 20
 	// maxPages bounds one listing, so that an endless chain of next-page links ends.
 	maxPages = 10_000
+	// maxItems bounds what one listing may take in memory.
+	maxItems = 250_000
 	// renewBefore is how long before its end a token is replaced.
 	renewBefore = 5 * time.Minute
 )
@@ -234,13 +236,33 @@ func (s *site) once(ctx context.Context, u *url.URL, out any) (time.Duration, er
 	return -1, ae
 }
 
+// follows reports whether a next-page link stays in the collection it came from.
+// Without this, a link could ask a vault for the value of a secret. Azure
+// Resource Manager changes the path between pages, so there it is enough that
+// the link stays in the subscription.
+func follows(first, next string) bool {
+	a, errA := url.Parse(first)
+	b, errB := url.Parse(next)
+	if errA != nil || errB != nil {
+		return false
+	}
+	if a.Host != armHost {
+		return a.EscapedPath() == b.EscapedPath()
+	}
+	parts := strings.SplitN(a.Path, "/", 4) // "", "subscriptions", its ID, the rest
+	within := strings.ToLower(strings.Join(parts[:min(len(parts), 3)], "/") + "/")
+	return strings.HasPrefix(strings.ToLower(b.Path), within) && !strings.Contains(b.Path, "/../")
+}
+
 // list reads every page of a collection. With an error, it returns what it had
 // read. An answer without a list is an error, and not an empty list.
 func list[T any](ctx context.Context, s *site, address string) (all []T, err error) {
-	for n := 0; address != ""; n++ {
-		if n == maxPages {
+	first, seen := address, map[string]bool{}
+	for address != "" {
+		if len(seen) == maxPages || len(all) > maxItems || seen[address] {
 			return all, errPages
 		}
+		seen[address] = true
 		var page struct {
 			Value json.RawMessage `json:"value"`
 			Next  string          `json:"nextLink"`
@@ -253,8 +275,8 @@ func list[T any](ctx context.Context, s *site, address string) (all []T, err err
 			return all, errAnswer
 		}
 		all = append(all, items...) // a page can be empty and still have a next one
-		if page.Next == address {
-			return all, errPages
+		if page.Next != "" && !follows(first, page.Next) {
+			return all, errAddress
 		}
 		address = page.Next
 	}
