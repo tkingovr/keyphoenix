@@ -420,7 +420,7 @@ components:
     Capability:
       type: object
       properties:
-        kind: {type: string, enum: [client_secret, certificate, saml_signing_certificate]}
+        kind: {type: string, enum: [client_secret, certificate, saml_signing_certificate, stored_secret, key]}
         capability: {type: string, enum: [discovery, metadata, dependencies, create, rotate, revoke, health]}
         level: {type: string, enum: [supported, partial, guided, unavailable]}
         reason: {type: string}

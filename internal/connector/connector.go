@@ -27,10 +27,19 @@ const (
 	ClientSecret    CredentialKind = "client_secret"
 	Certificate     CredentialKind = "certificate"
 	SAMLCertificate CredentialKind = "saml_signing_certificate"
+	StoredSecret    CredentialKind = "stored_secret" // anything kept in a vault, such as a password
+	Key             CredentialKind = "key"           // a cryptographic key kept in a vault
 )
 
+// InVault reports whether credentials of this kind exist only in vaults.
+func (k CredentialKind) InVault() bool { return k == StoredSecret || k == Key }
+
+// NoVault is why a connector to something other than a vault offers nothing for
+// the kinds that InVault names.
+const NoVault = "Kept in vaults, which this connector does not read."
+
 // Kinds lists every credential kind.
-var Kinds = []CredentialKind{ClientSecret, Certificate, SAMLCertificate}
+var Kinds = []CredentialKind{ClientSecret, Certificate, SAMLCertificate, StoredSecret, Key}
 
 // Capability is something a connector may be able to do.
 type Capability string
@@ -210,13 +219,17 @@ type Failure struct{ Reason string }
 
 func (f *Failure) Error() string { return f.Reason }
 
-// Application is an app registration or service principal found at a provider.
+// ApplicationKinds lists what an Application can be. A vault holds credentials
+// that other systems use.
+var ApplicationKinds = []string{"app_registration", "service_principal", "vault"}
+
+// Application is an app registration, service principal or vault found at a provider.
 // Empty optional fields mean "unknown". SourceCall names the request that
 // supplied the record. Emit an application once, with everything known about it:
 // owners, credentials and inferred dependencies left out are taken to be gone if
 // the scan completes.
 type Application struct {
-	Kind            string // app_registration or service_principal
+	Kind            string // one of ApplicationKinds
 	ExternalID      string
 	AppID           string
 	DisplayName     string
@@ -385,7 +398,7 @@ func (r *Registry) Discover(ctx context.Context, id string, t Target, emit func(
 }
 
 func checkApplication(d Descriptor, a Application) error {
-	if a.Kind != "app_registration" && a.Kind != "service_principal" {
+	if !slices.Contains(ApplicationKinds, a.Kind) {
 		return fmt.Errorf("unknown application kind %q", a.Kind)
 	}
 	if !validID(a.ExternalID) || a.SourceCall == "" {

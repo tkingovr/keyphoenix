@@ -7,7 +7,7 @@ One Go program runs as two processes. `keyphoenix serve` answers the API and the
 | `internal/httpapi` | Routes, access rules, rate limits, security headers |
 | `internal/auth` | People, roles, sessions, API tokens |
 | `internal/connection` | Configured connections. `Service` is for the server; `Worker` holds Keyphoenix's own keys |
-| `internal/connector` | The connector contract; `entra`, `okta` and `demo` implement it |
+| `internal/connector` | The connector contract; `entra`, `okta`, `keyvault` and `demo` implement it |
 | `internal/scan` | Queues scans, runs discovery and saves the results |
 | `internal/audit` | The tamper-evident log |
 | `internal/store` | Migrations, the two database logins and tenant isolation |
@@ -29,9 +29,9 @@ One Go program runs as two processes. `keyphoenix serve` answers the API and the
 
 **Audit log.** Each tenant has one chain. An entry's hash covers its content, position, tenant and the entry before it, and needs no key. A MAC of that hash uses a key the database holds only in wrapped form, so someone who controls only the database cannot rebuild the chain. Checkpoints kept elsewhere expose removal of the newest entries. Each is signed with Ed25519, so an auditor with the public key, the checkpoints and read access can check the log without any secret. Changes and their audit entries are saved in the same transaction. Someone who has the master key and the database can forge everything that no outside checkpoint covers.
 
-**Outgoing requests.** `netguard` allows named hosts over HTTPS, checks the address after name resolution, and refuses redirects. The Graph and Okta clients also check each next-page link before sending a token. An Okta connection can reach only the org named in its settings, which must be under one of Okta's own domains.
+**Outgoing requests.** `netguard` allows named hosts over HTTPS, checks the address after name resolution, and refuses redirects. The Graph and Okta clients also check each next-page link before sending a token. An Okta connection can reach only the org named in its settings, which must be under one of Okta's own domains. An Azure Key Vault connection gets a separate client for each vault, whose host is made from a checked name and always ends in `.vault.azure.net`.
 
-**Provider data.** Connectors decode only the fields they need. Graph returns the first characters of each client secret as `hint`; no structure has a place for it. The same goes for the client secrets that Okta can return. Provider error messages are replaced with Keyphoenix's own text.
+**Provider data.** Connectors decode only the fields they need. Graph returns the first characters of each client secret as `hint`; no structure has a place for it. The same goes for the client secrets that Okta can return. No address in the Key Vault connector returns a secret's value. Provider error messages are replaced with Keyphoenix's own text.
 
 ## Scans
 
