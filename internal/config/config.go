@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/mail"
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -143,6 +145,72 @@ func DatabaseURL(getenv func(string) string) (string, error) {
 		err = errors.New("KEYPHOENIX_DATABASE_URL is not set")
 	}
 	return v, err
+}
+
+// Mail says how to reach the operator's mail server.
+type Mail struct {
+	Address     string // host:port
+	ImplicitTLS bool   // encrypted from the first byte, instead of STARTTLS
+	From        string
+	Username    string
+	Password    string
+}
+
+// Alerts holds what the worker needs to deliver alerts. These settings are not
+// in the app, so that nobody who only has the app can point Keyphoenix at an
+// address inside the network.
+type Alerts struct {
+	Mail *Mail // nil if no mail server is set up
+	// InsideHosts lists the host:port pairs of webhook receivers that may have
+	// an inside address or an unusual port.
+	InsideHosts []string
+}
+
+// LoadAlerts reads the worker's settings for delivering alerts.
+func LoadAlerts(getenv func(string) string) (a Alerts, err error) {
+	for _, v := range strings.Split(getenv("KEYPHOENIX_WEBHOOK_INSIDE_HOSTS"), ",") {
+		if v = strings.TrimSpace(v); v == "" {
+			continue
+		}
+		if !hostPort(v) {
+			return a, fmt.Errorf("KEYPHOENIX_WEBHOOK_INSIDE_HOSTS: %q is not a host and port such as hooks.example.internal:443", v)
+		}
+		a.InsideHosts = append(a.InsideHosts, strings.ToLower(v))
+	}
+	m := Mail{Address: getenv("KEYPHOENIX_SMTP_ADDRESS"), From: getenv("KEYPHOENIX_SMTP_FROM"), Username: getenv("KEYPHOENIX_SMTP_USERNAME")}
+	if m.Password, err = valueOrFile(getenv, "KEYPHOENIX_SMTP_PASSWORD"); err != nil {
+		return a, err
+	}
+	if m.Address == "" {
+		if m.From != "" || m.Username != "" || m.Password != "" {
+			return a, errors.New("KEYPHOENIX_SMTP_ADDRESS is not set, but other KEYPHOENIX_SMTP settings are")
+		}
+		return a, nil
+	}
+	if !hostPort(m.Address) {
+		return a, errors.New("KEYPHOENIX_SMTP_ADDRESS must be a host and port such as smtp.example.com:587")
+	}
+	if from, err := mail.ParseAddress(m.From); err != nil || from.Address != m.From {
+		return a, errors.New("KEYPHOENIX_SMTP_FROM must be an email address such as keyphoenix@example.com")
+	}
+	if (m.Username == "") != (m.Password == "") {
+		return a, errors.New("set both KEYPHOENIX_SMTP_USERNAME and KEYPHOENIX_SMTP_PASSWORD, or neither")
+	}
+	switch getenv("KEYPHOENIX_SMTP_TLS") {
+	case "", "starttls":
+	case "implicit":
+		m.ImplicitTLS = true
+	default:
+		return a, errors.New("KEYPHOENIX_SMTP_TLS must be starttls or implicit; mail is never sent without encryption")
+	}
+	a.Mail = &m
+	return a, nil
+}
+
+func hostPort(v string) bool {
+	host, port, err := net.SplitHostPort(v)
+	n, numErr := strconv.Atoi(port)
+	return err == nil && host != "" && numErr == nil && n > 0 && n < 65536
 }
 
 func valueOrFile(getenv func(string) string, name string) (string, error) {

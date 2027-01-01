@@ -3,12 +3,22 @@
 # without the worker key, the stored connection keys cannot be read.
 set -eu
 cd "$(dirname "$0")/.."
-if [ -e secrets/master_key ] && [ ! -e secrets/worker_key ]; then
-  # An installation from before the worker had its own key.
-  openssl rand -base64 32 > secrets/worker_key
-  chmod 644 secrets/worker_key
-  echo "Created secrets/worker_key. Back it up somewhere safe."
-  exit 0
+if [ -e secrets/master_key ]; then
+  # An installation from before these existed.
+  added=
+  if [ ! -e secrets/worker_key ]; then
+    openssl rand -base64 32 > secrets/worker_key
+    chmod 644 secrets/worker_key
+    echo "Created secrets/worker_key. Back it up somewhere safe."
+    added=1
+  fi
+  if [ ! -e secrets/smtp_password ]; then
+    : > secrets/smtp_password
+    chmod 644 secrets/smtp_password
+    echo "Created secrets/smtp_password, which is empty until you set up email."
+    added=1
+  fi
+  [ -z "$added" ] || exit 0
 fi
 if [ -e secrets ]; then
   echo "secrets/ already exists. Nothing was changed." >&2
@@ -28,6 +38,7 @@ printf 'postgres://keyphoenix:%s@db:5432/keyphoenix?sslmode=disable' "$password"
 openssl rand -base64 32 > secrets/master_key
 openssl rand -base64 32 > secrets/worker_key # only for the worker, never the web server
 openssl rand -hex 16 > secrets/setup_token
+: > secrets/smtp_password # empty until you set up email
 # The folder keeps other users out. The files must be readable by the
 # container's own user, which is not yours.
 chmod 644 secrets/*

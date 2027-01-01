@@ -4,6 +4,7 @@ import './style.css'
 import { StrictMode, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, NavLink, Route, Routes } from 'react-router'
+import { AlertSettingsPage, Alerts } from './alerts'
 import { ApiError, api, whenSignedOut, type Session } from './api'
 import { ConnectionPage, Connections, NewConnection } from './connections'
 import { CredentialPageView, Credentials } from './credentials'
@@ -44,6 +45,7 @@ function App() {
         <Link className="brand" to="/"><Mark />Keyphoenix</Link>
         <NavLink to="/credentials">Credentials</NavLink>
         <NavLink to="/" end className={({ isActive }) => (isActive || location.pathname.startsWith('/connections') ? 'active' : '')}>Connections</NavLink>
+        <NavLink to="/alerts">Alerts</NavLink>
         {can('users.manage') && <NavLink to="/people">People</NavLink>}
         <NavLink to="/account" className="account">{session.user.display_name}</NavLink>
         <button onClick={() => void signOut()}>Sign out</button>
@@ -53,6 +55,8 @@ function App() {
           <Route path="/" element={<Connections />} />
           <Route path="/connections/new" element={<NewConnection />} />
           <Route path="/connections/:id" element={<ConnectionPage />} />
+          <Route path="/alerts" element={<Alerts />} />
+          <Route path="/alerts/settings" element={<AlertSettingsPage />} />
           <Route path="/credentials" element={<Credentials />} />
           <Route path="/credentials/:id" element={<CredentialPageView />} />
           <Route path="/people" element={<People />} />
