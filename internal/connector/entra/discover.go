@@ -19,6 +19,7 @@ import (
 
 	"github.com/tkingovr/keyphoenix/internal/audit"
 	"github.com/tkingovr/keyphoenix/internal/connector"
+	"github.com/tkingovr/keyphoenix/internal/connector/microsoft"
 )
 
 // The fields a scan asks for. The structures below decode nothing else, so a
@@ -144,7 +145,7 @@ func (c *Connector) Discover(ctx context.Context, t connector.Target, emit func(
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, &connector.Failure{Reason: explainSignIn(err)}
+		return nil, &connector.Failure{Reason: microsoft.Explain(err)}
 	}
 	g.patient, g.wait = true, c.wait
 	d := &discovery{g: g, tenant: strings.ToLower(t.Config["tenant_id"]), emit: emit}

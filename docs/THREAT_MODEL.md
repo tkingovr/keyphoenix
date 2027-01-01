@@ -309,6 +309,17 @@ Discovery adds no permission, host or write call. Directory.Read.All and User.Re
 
 Reviewed separately before merging. The review found no way for a token or secret to leave and no way to steer requests to another host. Its main finding was that an empty list of certificates passed for a complete scan; that and its other findings are fixed.
 
+### Azure Key Vault discovery, 27 December 2026
+
+| Threat | What was done |
+|---|---|
+| Keyphoenix becomes a way to every secret in a vault, because somebody gave it a broad role | Before a scan contacts a vault, it asks Azure what Keyphoenix may do there, and leaves the vault alone if that includes reading a value or changing anything (`TestVaultWithExcessAccessIsNotContacted`). The connection test fails for the same reason (`TestCheckOutcomes`). A group in an access policy stays unnoticed. This limits what Keyphoenix does. It does not stop whoever stole its certificate from using the access, which is why the excess is reported as a failure |
+| A secret's value reaches Keyphoenix | No code asks for one, and every request made in the connector's tests is compared with a list of allowed addresses (`assertReadOnly`). Tags and content types, where people write notes, have no place in the structures |
+| C2, C3. A vault's name or next-page link steers a token elsewhere | The host is made from a checked name and always ends in `.vault.azure.net`. Each vault gets a client that reaches only it. Links must match it (`TestTokenStaysWithItsHost`, `TestVaultIdentifiers`, `TestClientsAreLimitedToTheirHost`) |
+| C5. Lost access looks like deleted secrets | An unreadable vault or list is a gap, an answer without a list is an error, and no vault at all fails the test (`TestDiscoverGaps`, `TestDiscoverFailures`, `TestKeyVaultConnectionFromStartToFinish`). A role narrowed to some vaults cannot be detected |
+
+Reviewed separately before merging. The review found no way for a value or token to leave, and no way to steer a token to another host. Its five smaller findings are fixed: many closed vaults could end a scan, a certificate could briefly be listed as a secret, a next-page link was held to its host but not to its list, a loop of links could fill the memory, and a certificate without a date kept scans partial.
+
 K3 applies once single sign-on exists. Nothing found in this check blocks stage 1 from merging. Key rotation (R14) and separate database logins (R17) are now built. A second factor or single sign-on (R15) must land before stage 3 enables any write.
 
 ## 7. Write access to Entra

@@ -34,6 +34,8 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/connector/demo"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra/entrasim"
+	"github.com/tkingovr/keyphoenix/internal/connector/keyvault"
+	"github.com/tkingovr/keyphoenix/internal/connector/keyvault/keyvaultsim"
 	"github.com/tkingovr/keyphoenix/internal/connector/okta"
 	"github.com/tkingovr/keyphoenix/internal/connector/okta/oktasim"
 	"github.com/tkingovr/keyphoenix/internal/inventory"
@@ -54,6 +56,7 @@ type env struct {
 	url    string
 	sim    *entrasim.Sim
 	okta   *oktasim.Sim
+	vaults *keyvaultsim.Sim
 	admin  *pgxpool.Pool // the database, without restrictions
 	log    *audit.Log
 	server *Server
@@ -76,7 +79,8 @@ func start(t *testing.T) *env {
 	}
 	sim := &entrasim.Sim{TenantID: tenantID, ClientID: clientID, Permissions: []string{"Application.Read.All"}}
 	oktaSim := &oktasim.Sim{Scopes: []string{"okta.apps.read", "okta.roles.read"}, Role: "CUSTOM"}
-	registry, err := connector.NewRegistry(entra.NewWithClient(sim.Client()), okta.NewWithClient(oktaSim.Client()), demo.Connector{})
+	vaultSim := keyvaultsim.New(time.Now())
+	registry, err := connector.NewRegistry(entra.NewWithClient(sim.Client()), okta.NewWithClient(oktaSim.Client()), keyvault.NewWithClient(vaultSim.Client()), demo.Connector{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +109,7 @@ func start(t *testing.T) *env {
 	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &env{t: t, url: srv.URL, sim: sim, okta: oktaSim, admin: storetest.Admin(t, db), log: log, server: s, runner: runner}
+	return &env{t: t, url: srv.URL, sim: sim, okta: oktaSim, vaults: vaultSim, admin: storetest.Admin(t, db), log: log, server: s, runner: runner}
 }
 
 func (e *env) visitor() *person {

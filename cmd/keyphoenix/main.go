@@ -25,6 +25,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/connector"
 	"github.com/tkingovr/keyphoenix/internal/connector/demo"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra"
+	"github.com/tkingovr/keyphoenix/internal/connector/keyvault"
 	"github.com/tkingovr/keyphoenix/internal/connector/okta"
 	"github.com/tkingovr/keyphoenix/internal/httpapi"
 	"github.com/tkingovr/keyphoenix/internal/inventory"
@@ -179,7 +180,7 @@ func auditKey(ctx context.Context) error {
 }
 
 func registry() (*connector.Registry, error) {
-	return connector.NewRegistry(entra.New(), okta.New(), demo.Connector{})
+	return connector.NewRegistry(entra.New(), okta.New(), keyvault.New(), demo.Connector{})
 }
 
 // work runs everything that signs in to providers or sends alerts, so that the

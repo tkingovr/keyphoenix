@@ -29,8 +29,8 @@ export function Connections() {
       <Problem>{error}</Problem>
       {list?.length === 0 && (
         <section className="empty">
-          <h2>Connect your identity provider</h2>
-          <p>Keyphoenix reads Microsoft Entra ID or Okta to find secrets and certificates before they expire. It asks for read access only and changes nothing there.</p>
+          <h2>Connect your first provider</h2>
+          <p>Keyphoenix reads Microsoft Entra ID, Okta or Azure Key Vault to find secrets and certificates before they expire. It asks for read access only and changes nothing there.</p>
           {manage
             ? <div className="actions"><Link className="button primary" to="/connections/new">Add connection</Link></div>
             : <p>An administrator has to add the first connection.</p>}
@@ -91,6 +91,12 @@ export function NewConnection() {
               You need a super administrator for the setup.
             </p>
           )}
+          {connector.id === 'azure_key_vault' && (
+            <p className="lead">
+              First, <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">register an application in the Entra admin center</a>, only
+              for this connection. Do not create a client secret. To give it a role later, you need an owner or user access administrator of the Azure subscription.
+            </p>
+          )}
           <Input label="Name" name="name" required maxLength={100} defaultValue={connector.demonstration ? 'Demonstration' : ''} help="How this connection appears in Keyphoenix." />
           <Settings connector={connector} />
         </Form>
@@ -148,14 +154,14 @@ export function ConnectionPage() {
 
       {active && !works && (
         <section>
-          <h2>Finish the setup in {providerName(connector)}</h2>
+          <h2>Finish the setup in {connector.id === 'azure_key_vault' ? 'Entra and Azure' : providerName(connector)}</h2>
           <ol className="steps">
-            {connector.id === 'okta'
-              ? <OktaSteps connection={c} certificate={active} />
-              : <EntraSteps connection={c} certificate={active} />}
+            {connector.id === 'okta' && <OktaSteps connection={c} certificate={active} />}
+            {connector.id === 'entra' && <EntraSteps connection={c} certificate={active} />}
+            {connector.id === 'azure_key_vault' && <KeyVaultSteps connection={c} certificate={active} />}
             <li>
               <h3>Test the connection</h3>
-              <p>{providerName(connector)} can take a minute to apply the changes.</p>
+              <p>{connector.id === 'azure_key_vault' ? 'Azure can take several minutes' : `${providerName(connector)} can take a minute`} to apply the changes.</p>
               {testButton || <p>Ask an operator or administrator to run the test.</p>}
             </li>
           </ol>
@@ -171,7 +177,7 @@ export function ConnectionPage() {
       <Problem>{test.error}</Problem>
 
       {connector.capabilities.some((x) => x.capability === 'discovery' && (x.level === 'supported' || x.level === 'partial'))
-        && <Scans path={path} onFinished={reload} />}
+        && <Scans path={path} container={connector.id === 'azure_key_vault' ? 'vault' : 'application'} onFinished={reload} />}
 
       {c.last_check && <Checks run={c.last_check} />}
 
@@ -226,20 +232,44 @@ export function ConnectionPage() {
   )
 }
 
-// "Microsoft Entra ID" is too long inside a sentence.
-const providerName = (c: Connector) => (c.id === 'entra' ? 'Entra' : c.name)
+// "Microsoft Entra ID" is too long inside a sentence. A connection to Azure Key
+// Vault signs in through Entra too, and that is where its certificate goes.
+const providerName = (c: Connector) => (c.id === 'entra' || c.id === 'azure_key_vault' ? 'Entra' : c.name)
 const credentialName = (c: Connector) => (c.public_key_only ? 'key' : 'certificate')
 
 type StepsProps = { connection: Connection; certificate: Certificate }
 
-function EntraSteps({ connection, certificate }: StepsProps) {
+function UploadStep({ connection, certificate }: StepsProps) {
+  return (
+    <li>
+      <h3>Upload Keyphoenix’s certificate</h3>
+      <p>In the app registration, open Certificates &amp; secrets, then Certificates, and upload this file. It is public. The matching private key stays in Keyphoenix, encrypted.</p>
+      <Download connection={connection} certificate={certificate} />
+    </li>
+  )
+}
+
+function KeyVaultSteps(props: StepsProps) {
   return (
     <>
+      <UploadStep {...props} />
       <li>
-        <h3>Upload Keyphoenix’s certificate</h3>
-        <p>In the app registration, open Certificates &amp; secrets, then Certificates, and upload this file. It is public. The matching private key stays in Keyphoenix, encrypted.</p>
-        <Download connection={connection} certificate={certificate} />
+        <h3>Allow reading names and dates</h3>
+        <p>In the Azure portal, open the subscription, then Access control (IAM), and assign the role <em>Key Vault Reader</em> to the application. To include only some vaults, assign it on those vaults instead.</p>
+        <p>Give it no other role. Keyphoenix refuses to read a vault where it could see the value of a secret or change anything.</p>
       </li>
+      <li>
+        <h3>Vaults with access policies</h3>
+        <p>Skip this if all your vaults use Azure role-based access control. A vault with the older access policies also needs a policy for the application that allows only <em>List</em>, for keys, secrets and certificates.</p>
+      </li>
+    </>
+  )
+}
+
+function EntraSteps(props: StepsProps) {
+  return (
+    <>
+      <UploadStep {...props} />
       <li>
         <h3>Allow reading</h3>
         <p>Under API permissions, add the Microsoft Graph <em>application</em> permission <code>Application.Read.All</code> and grant admin consent. The test then lists optional permissions and what each one adds.</p>

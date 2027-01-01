@@ -70,6 +70,8 @@ func (*Connector) Describe() connector.Descriptor {
 		for _, c := range connector.Capabilities {
 			s := connector.Support{Kind: k, Capability: c, Level: connector.Supported}
 			switch {
+			case k.InVault():
+				s.Level, s.Reason = connector.Unavailable, connector.NoVault
 			case c.Writes():
 				s.Level, s.Reason = connector.Unavailable, "This release is read-only."
 			case c == connector.Health:

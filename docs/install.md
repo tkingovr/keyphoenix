@@ -60,7 +60,7 @@ If PostgreSQL runs on another computer, require TLS with `sslmode=verify-full` i
 
 ## Outgoing connections
 
-Only the worker connects to other systems: the providers you set up, the mail server you set, and the webhooks that administrators add. The providers use port 443: `login.microsoftonline.com` and `graph.microsoft.com` for Entra, and your org's own address, such as `example.okta.com`, for Okta. Webhooks may use only public addresses and port 443, unless you list them in `KEYPHOENIX_WEBHOOK_INSIDE_HOSTS`. It ignores proxy settings, because a proxy would hide the final address from its safety check. A network that allows outgoing traffic only through a proxy is not supported yet. Neither are Microsoft's national clouds.
+Only the worker connects to other systems: the providers you set up, the mail server you set, and the webhooks that administrators add. The providers use port 443: `login.microsoftonline.com` and `graph.microsoft.com` for Entra, and your org's own address, such as `example.okta.com`, for Okta. Azure Key Vault needs `login.microsoftonline.com`, `management.azure.com` and the address of each vault under `vault.azure.net`. Webhooks may use only public addresses and port 443, unless you list them in `KEYPHOENIX_WEBHOOK_INSIDE_HOSTS`. It ignores proxy settings, because a proxy would hide the final address from its safety check. A network that allows outgoing traffic only through a proxy is not supported yet. Neither are Microsoft's national clouds.
 
 ## Back up
 

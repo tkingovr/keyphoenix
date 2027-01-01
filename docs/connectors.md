@@ -4,7 +4,7 @@ A connector links Keyphoenix to one kind of provider. Connectors are compiled in
 
 ## What a connector declares
 
-`Describe` returns its settings and a level for **every** capability of **every** credential kind, because a provider often allows something for one kind and not another.
+`Describe` returns its settings and a level for **every** capability of **every** credential kind, because a provider often allows something for one kind and not another. Stored secrets and keys exist only in vaults, so other connectors declare them unavailable with `connector.NoVault`.
 
 | Capability | Meaning |
 |---|---|
@@ -36,6 +36,7 @@ A connector links Keyphoenix to one kind of provider. Connectors are compiled in
 |---|---|---|---|
 | Microsoft Entra ID | Discovery supported; metadata and dependencies partial. [What it finds](entra-graph-calls.md#what-a-scan-finds). Not proven against a real tenant | Read-only | Not built |
 | Okta | SAML certificates supported; client secrets and public keys only if chosen; metadata and dependencies partial. [What it finds](okta-calls.md#what-a-scan-finds). Not proven against a real org | Read-only | Not built |
+| Azure Key Vault | Stored secrets, keys and certificates supported; metadata partial; no dependencies. [What it finds](azure-key-vault-calls.md#what-a-scan-finds). Not proven against a real subscription | Read-only | Not built |
 | Demonstration | Supported, with made-up data | Read-only | Not built |
 
 Scans save what discovery finds. See [how scans work](architecture.md#scans).

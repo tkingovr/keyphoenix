@@ -14,7 +14,7 @@ const statusTone: Record<Scan['status'], string> = {
 const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 
 /** Starts a scan and shows how the newest one went. */
-export function Scans({ path, onFinished }: { path: string; onFinished: () => Promise<void> }) {
+export function Scans({ path, container, onFinished }: { path: string; container: 'application' | 'vault'; onFinished: () => Promise<void> }) {
   const { data, error, reload } = useLoad<{ scans: Scan[] }>(`${path}/scans?limit=1`)
   const canScan = useCan('scans.run')
   const start = useAction()
@@ -37,10 +37,10 @@ export function Scans({ path, onFinished }: { path: string; onFinished: () => Pr
   return (
     <section>
       <h2>Discovery</h2>
-      <p className="lead">A scan reads applications and their credentials into Keyphoenix. It changes nothing at the provider and never keeps a secret’s value.</p>
+      <p className="lead">{container === 'vault' ? 'A scan reads the names and dates of what your vaults hold.' : 'A scan reads applications and their credentials into Keyphoenix.'} It changes nothing at the provider and never keeps a secret’s value.</p>
       <Problem>{error || start.error}</Problem>
       {data && !scan && <p>Not scanned yet.</p>}
-      {scan && <Result scan={scan} />}
+      {scan && <Result scan={scan} container={container} />}
       {scan?.status === 'queued' && Date.now() - Date.parse(scan.requested_at) > 30_000 && (
         <p>This is taking unusually long to start. Other scans may be ahead of it, or the Keyphoenix worker is not running.</p>
       )}
@@ -53,7 +53,7 @@ export function Scans({ path, onFinished }: { path: string; onFinished: () => Pr
   )
 }
 
-function Result({ scan }: { scan: Scan }) {
+function Result({ scan, container }: { scan: Scan; container: string }) {
   const c = scan.counts
   const changes = [
     [c.new, 'new'], [c.changed, 'changed'], [c.returned, 'back again'], [c.missing, 'no longer there'],
@@ -66,7 +66,7 @@ function Result({ scan }: { scan: Scan }) {
       </p>
       <Problem>{scan.problem}</Problem>
       {scan.finished_at && (
-        <p>Found {count(c.credentials, 'credential')} in {count(c.applications, 'application')}. {changes.length > 0 ? `Credentials: ${changes.join(', ')}.` : 'No credential changed since the last scan.'} <Link to="/credentials">See all credentials</Link></p>
+        <p>Found {count(c.credentials, 'credential')} in {count(c.applications, container)}. {changes.length > 0 ? `Credentials: ${changes.join(', ')}.` : 'No credential changed since the last scan.'} <Link to="/credentials">See all credentials</Link></p>
       )}
       {scan.status === 'partial' && <p>Nothing was marked as missing, because this scan could not read everything.</p>}
       {scan.gaps.length > 0 && (

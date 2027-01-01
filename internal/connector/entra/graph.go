@@ -2,7 +2,6 @@ package entra
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,25 +12,17 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/AzureAD/microsoft-authentication-library-for-go/apps/confidential"
-	msalerrors "github.com/AzureAD/microsoft-authentication-library-for-go/apps/errors"
-
 	"github.com/tkingovr/keyphoenix/internal/connector"
+	"github.com/tkingovr/keyphoenix/internal/connector/microsoft"
 )
 
 // The only two hosts this connector talks to: Microsoft's worldwide cloud.
 const (
-	loginHost = "login.microsoftonline.com"
+	loginHost = microsoft.LoginHost
 	graphHost = "graph.microsoft.com"
 )
 
 const maxResponse = 16 << 20
-
-// signInError carries Microsoft's error code. Its text never includes
-// Microsoft's message, which can repeat request details.
-type signInError struct{ code string }
-
-func (e *signInError) Error() string { return "sign-in failed: " + e.code }
 
 // graphError carries what is safe to keep from a failed call.
 type graphError struct {
@@ -44,7 +35,6 @@ func (e *graphError) Error() string {
 }
 
 var (
-	aadCode = regexp.MustCompile(`AADSTS\d{4,7}`)
 	oDataID = regexp.MustCompile(`^[A-Za-z0-9_.]{1,100}$`)
 	// objectID is the form of a directory object's ID. One is placed in a
 	// request address, so nothing else may pass.
@@ -104,38 +94,15 @@ type graph struct {
 }
 
 func signIn(ctx context.Context, client *http.Client, t connector.Target) (*graph, error) {
-	if t.Identity == nil {
-		return nil, errors.New("no certificate")
-	}
-	cred, err := confidential.NewCredFromCert([]*x509.Certificate{t.Identity.Certificate}, t.Identity.Key)
+	login, err := microsoft.NewLogin(client, t)
 	if err != nil {
-		return nil, errors.New("the certificate cannot be used")
+		return nil, err
 	}
-	authority := "https://" + loginHost + "/" + url.PathEscape(t.Config["tenant_id"])
-	app, err := confidential.New(authority, t.Config["client_id"], cred,
-		confidential.WithHTTPClient(client), confidential.WithInstanceDiscovery(false))
+	token, _, err := login.Token(ctx, "https://"+graphHost)
 	if err != nil {
-		return nil, errors.New("the tenant or client ID cannot be used")
+		return nil, err
 	}
-	res, err := app.AcquireTokenByCredential(ctx, []string{"https://" + graphHost + "/.default"})
-	if err != nil {
-		return nil, cleanSignInError(err)
-	}
-	return &graph{http: client, token: res.AccessToken, wait: sleep}, nil
-}
-
-func cleanSignInError(err error) error {
-	if code := aadCode.FindString(err.Error()); code != "" {
-		return &signInError{code}
-	}
-	var call msalerrors.CallErr
-	if errors.As(err, &call) && call.Resp != nil {
-		if code := aadCode.FindString(call.Verbose()); code != "" {
-			return &signInError{code}
-		}
-		return &signInError{fmt.Sprintf("HTTP %d", call.Resp.StatusCode)}
-	}
-	return errors.New("Microsoft's sign-in service could not be reached")
+	return &graph{http: client, token: token, wait: sleep}, nil
 }
 
 // get reads a Graph address into out, which must list only the fields it wants.

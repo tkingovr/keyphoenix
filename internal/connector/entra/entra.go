@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tkingovr/keyphoenix/internal/connector"
+	"github.com/tkingovr/keyphoenix/internal/connector/microsoft"
 	"github.com/tkingovr/keyphoenix/internal/netguard"
 )
 
@@ -53,6 +54,8 @@ func (*Connector) Describe() connector.Descriptor {
 		for _, c := range connector.Capabilities {
 			s := connector.Support{Kind: k, Capability: c, Level: connector.Supported}
 			switch {
+			case k.InVault():
+				s.Level, s.Reason = connector.Unavailable, connector.NoVault
 			case c.Writes():
 				s.Level, s.Reason = connector.Unavailable, "This release is read-only."
 			case c == connector.Metadata:
@@ -162,7 +165,7 @@ func (c *Connector) Check(ctx context.Context, t connector.Target) []connector.C
 
 	g, err := signIn(ctx, c.http, t)
 	if err != nil {
-		signin.Outcome, signin.Detail = connector.Failed, explainSignIn(err)
+		signin.Outcome, signin.Detail = connector.Failed, microsoft.Explain(err)
 	}
 	out = append(out, signin)
 	for _, p := range list {
@@ -266,29 +269,6 @@ func ownAccess(ctx context.Context, g *graph, self string) (connector.CheckOutco
 		return connector.Attention, strings.Join(notes, " "), nil
 	}
 	return connector.Passed, "Keyphoenix has only read permissions that it can use, and no Entra role.", nil
-}
-
-func explainSignIn(err error) string {
-	var se *signInError
-	if !errors.As(err, &se) {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return "Stopped before Microsoft answered."
-		}
-		return "Microsoft's sign-in service could not be reached. Check that this server can open HTTPS connections to " + loginHost + "."
-	}
-	text := map[string]string{
-		"AADSTS90002":   "Microsoft found no tenant with this ID. Check the directory (tenant) ID.",
-		"AADSTS900023":  "Microsoft found no tenant with this ID. Check the directory (tenant) ID.",
-		"AADSTS700016":  "This tenant has no application with this ID. Check the application (client) ID.",
-		"AADSTS700027":  "Microsoft does not know this certificate. Upload the certificate from this page to the app registration, then wait a minute and test again.",
-		"AADSTS7000222": "Microsoft says the credential has expired. Create a new certificate for this connection.",
-		"AADSTS7000112": "The application is turned off in this tenant.",
-		"AADSTS7000229": "The application has no service principal in this tenant. Grant admin consent, then test again.",
-	}[se.code]
-	if text == "" {
-		text = "Microsoft refused the sign-in."
-	}
-	return text + " (" + se.code + ")"
 }
 
 func explain(err error, permission string) (connector.CheckOutcome, string) {
