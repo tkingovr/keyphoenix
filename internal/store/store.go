@@ -40,6 +40,8 @@ const (
 	LockUsers = 7_400_003
 	// LockConnections guards the rule that made-up and real data never mix.
 	LockConnections = 7_400_004
+	// LockAlerts lets one worker at a time decide which alerts are due.
+	LockAlerts = 7_400_005
 )
 
 // DB gives access to one tenant's rows at a time.

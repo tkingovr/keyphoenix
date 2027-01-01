@@ -8,16 +8,24 @@ export const dateTime = (iso: string) => new Date(iso).toLocaleString(undefined,
 export function useLoad<T>(path: string) {
   const [data, setData] = useState<T>()
   const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const latest = useRef(0)
   const reload = useCallback(async () => {
+    const mine = ++latest.current // an older, slower answer must not replace a newer one
+    setLoading(true)
     try {
-      setData(await api<T>('GET', path))
+      const answer = await api<T>('GET', path)
+      if (mine !== latest.current) return
+      setData(answer)
       setError('')
     } catch (e) {
-      setError(message(e))
+      if (mine === latest.current) setError(message(e))
+    } finally {
+      if (mine === latest.current) setLoading(false)
     }
   }, [path])
   useEffect(() => { void reload() }, [reload])
-  return { data, setData, error, reload }
+  return { data, setData, error, loading, reload }
 }
 
 export const message = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong in this page. Reload it and try again.')

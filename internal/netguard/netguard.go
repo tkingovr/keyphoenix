@@ -1,5 +1,5 @@
-// Package netguard makes the only HTTP clients Keyphoenix may use to reach
-// other systems. A client reaches named hosts over HTTPS and nothing else, so a
+// Package netguard makes the only clients Keyphoenix may use to reach other
+// systems. An HTTP client reaches named hosts over HTTPS and nothing else, so a
 // crafted address cannot turn the server against its own network.
 package netguard
 
@@ -14,6 +14,12 @@ import (
 	"slices"
 	"syscall"
 	"time"
+)
+
+// Why a client refused.
+var (
+	ErrInside   = errors.New("not a public internet address")
+	ErrRedirect = errors.New("redirect refused")
 )
 
 // Ranges that Go's own address checks do not cover.
@@ -44,22 +50,33 @@ func Public(ip netip.Addr) bool {
 // Client returns an HTTP client limited to the given host names. It follows no
 // redirects and ignores proxy settings: a proxy would resolve the name itself,
 // which would put the final address out of reach of the check.
-func Client(hosts ...string) *http.Client {
+func Client(hosts ...string) *http.Client { return ClientWith(nil, hosts...) }
+
+// ClientWith is Client with exceptions: exact host:port pairs that may have an
+// inside address. They must come from the operator's configuration of the
+// process, never from what someone entered in the app.
+func ClientWith(inside []string, hosts ...string) *http.Client {
 	dialer := &net.Dialer{
 		Timeout: 10 * time.Second,
 		// Runs after name resolution, for every address tried.
 		ControlContext: func(_ context.Context, _, address string, _ syscall.RawConn) error { return checkAddress(address) },
 	}
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if slices.Contains(inside, address) {
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, address)
+		}
+		return dialer.DialContext(ctx, network, address)
+	}
 	return &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &hostFilter{hosts, &http.Transport{
-			DialContext:         dialer.DialContext,
+			DialContext:         dial,
 			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 10 * time.Second,
 			ForceAttemptHTTP2:   true,
 			IdleConnTimeout:     time.Minute,
 		}},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") },
+		CheckRedirect: func(*http.Request, []*http.Request) error { return ErrRedirect },
 	}
 }
 
@@ -69,7 +86,7 @@ func checkAddress(address string) error {
 		return err
 	}
 	if !Public(ap.Addr()) {
-		return fmt.Errorf("%s is not a public internet address", ap.Addr())
+		return fmt.Errorf("%s is %w", ap.Addr(), ErrInside)
 	}
 	return nil
 }
@@ -84,4 +101,11 @@ func (f *hostFilter) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("requests to %s://%s are not allowed", r.URL.Scheme, r.URL.Host)
 	}
 	return f.next.RoundTrip(r)
+}
+
+// CloseIdleConnections lets http.Client.CloseIdleConnections reach the transport.
+func (f *hostFilter) CloseIdleConnections() {
+	if t, ok := f.next.(*http.Transport); ok {
+		t.CloseIdleConnections()
+	}
 }

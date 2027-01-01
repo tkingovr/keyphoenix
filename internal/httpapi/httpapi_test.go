@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/tkingovr/keyphoenix/internal/alert"
 	"github.com/tkingovr/keyphoenix/internal/audit"
 	"github.com/tkingovr/keyphoenix/internal/auth"
 	"github.com/tkingovr/keyphoenix/internal/connection"
@@ -36,6 +38,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/connector/keyvault/keyvaultsim"
 	"github.com/tkingovr/keyphoenix/internal/connector/okta"
 	"github.com/tkingovr/keyphoenix/internal/connector/okta/oktasim"
+	"github.com/tkingovr/keyphoenix/internal/inventory"
 	"github.com/tkingovr/keyphoenix/internal/scan"
 	"github.com/tkingovr/keyphoenix/internal/secretbox"
 	"github.com/tkingovr/keyphoenix/internal/store/storetest"
@@ -92,9 +95,14 @@ func start(t *testing.T) *env {
 	t.Cleanup(func() { cancel(); <-done })
 	connections := connection.New(db, log, registry)
 	runner := scan.NewRunner(db, log, registry, worker)
-	s := &Server{Scans: scan.New(db, log, registry), DB: db, Auth: auth.New(db, log, setupToken), Connections: connections, Registry: registry, Log: log,
+	alerts, err := alert.New(db, log, storetest.Keyring(t, db, secretbox.AlertChannels))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Alerts: alerts, Scans: scan.New(db, log, registry), DB: db, Auth: auth.New(db, log, setupToken), Connections: connections, Registry: registry, Log: log,
 		Checkpoints: func() ([]audit.Checkpoint, error) { return nil, nil }, PublicOrigin: "https://kp.example",
 		Pages: fstest.MapFS{"index.html": {Data: []byte("<title>Keyphoenix</title>")}}}
+	s.Inventory = inventory.New(db, log, registry)
 	h, err := s.Handler()
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +226,8 @@ func TestAccessRules(t *testing.T) {
 			return true
 		}
 		role, token := strings.CutSuffix(who, " token")
-		if token && (a.person || a.perm == auth.ManageUsers || a.perm == auth.ManageConnections || a.perm == auth.ApproveChanges) {
+		if token && (a.person || a.perm == auth.ManageUsers || a.perm == auth.ManageConnections || a.perm == auth.ApproveChanges ||
+			a.perm == auth.AcknowledgeAlerts || a.perm == auth.ManageAlerts) {
 			return false
 		}
 		if role, view := strings.CutSuffix(role, " view"); view {
@@ -498,11 +507,35 @@ func TestEntraConnectionFromStartToFinish(t *testing.T) {
 		t.Error("invalid setting accepted")
 	}
 
+	// Scan the tenant. The second scan has less access and finds a new secret.
+	scanNow := func(want string, credentials float64) {
+		t.Helper()
+		admin.must("POST", path+"/scans", nil)
+		if ran, err := e.runner.RunNext(context.Background()); err != nil || !ran {
+			t.Fatal(ran, err)
+		}
+		last := admin.must("GET", path+"/scans?limit=1", nil)["scans"].([]any)[0].(m)
+		if last["status"] != want || last["counts"].(m)["credentials"] != credentials {
+			t.Errorf("scan: %v", last)
+		}
+	}
+	e.sim.Permissions = []string{"Application.Read.All", "Directory.Read.All", "User.Read.All"}
+	scanNow("completed", 4)
+	e.sim.Permissions = []string{"Application.Read.All"}
+	e.sim.Directory = entrasim.Example()
+	app := e.sim.Directory.Applications[0]
+	app["passwordCredentials"] = append(app["passwordCredentials"].([]entrasim.Object), entrasim.Object{
+		"keyId": "b0000000-0000-4000-8000-000000000099", "hint": entrasim.SecretHint, "displayName": "second", "endDateTime": "2028-01-01T00:00:00Z"})
+	scanNow("completed", 5)
+	e.sim.Permissions = []string{"Application.Read.All", "Application.ReadWrite.All"}
+	scanNow("failed", 0) // an identity that can write is refused before anything is read
+	e.sim.Permissions = []string{"Application.Read.All"}
+
 	// Nothing private may be in the database, the log output or an API answer.
 	stored := e.dump()
 	answers := fmt.Sprint(admin.must("GET", "/audit/events?limit=500", nil), admin.must("GET", path, nil))
 	cookies, _ := url.Parse(e.url)
-	private := []string{"CANARY", password, setupToken, "PRIVATE KEY", script.token, admin.http.Jar.Cookies(cookies)[0].Value}
+	private := []string{"CANARY", `"` + entrasim.SecretHint, "\t" + entrasim.SecretHint, password, setupToken, "PRIVATE KEY", script.token, admin.http.Jar.Cookies(cookies)[0].Value}
 	for name, text := range map[string]string{"database": stored, "log output": logs.String(), "API answers": answers} {
 		for _, p := range private {
 			if strings.Contains(text, p) {
@@ -512,6 +545,11 @@ func TestEntraConnectionFromStartToFinish(t *testing.T) {
 	}
 	if !strings.Contains(stored, "connection.tested") || !strings.Contains(logs.String(), "/checks") {
 		t.Error("the search did not cover the database and log output")
+	}
+	for _, found := range []string{entrasim.PayrollApp, "b0000000-0000-4000-8000-000000000099", "DA20FCA696C4F83E8A9AED59BE33368ED421F3C1", "credential.found"} {
+		if !strings.Contains(stored, found) {
+			t.Errorf("the scan did not save %s", found)
+		}
 	}
 	if strings.Contains(stored, `"hint"`) {
 		t.Error("the database contains a secret hint")
@@ -586,11 +624,56 @@ func TestScanThroughTheAPI(t *testing.T) {
 	if status, _ := admin.call("GET", fill("/connections/{id}/scans"), nil); status != 404 {
 		t.Errorf("scans of an unknown connection: %d", status)
 	}
-	admin.must("DELETE", path, nil)
+}
 
-	path = "/connections/" + admin.must("POST", "/connections", m{"connector": "entra", "name": "Real", "config": m{"tenant_id": tenantID, "client_id": clientID}})["id"].(string)
-	if status, _ := admin.call("POST", path+"/scans", nil); status != 422 {
-		t.Errorf("scan with a connector that cannot discover: %d", status)
+func TestInventoryThroughTheAPI(t *testing.T) {
+	e := start(t)
+	admin := e.setup()
+	path := "/connections/" + admin.must("POST", "/connections", m{"connector": "demo", "name": "Demo"})["id"].(string)
+	admin.must("POST", path+"/scans", nil)
+	if ran, err := e.runner.RunNext(context.Background()); err != nil || !ran {
+		t.Fatal(ran, err)
+	}
+	viewer := e.user(admin, "viewer")
+	page := viewer.must("GET", "/credentials?limit=2&offset=1&sort=application", nil)
+	list := page["credentials"].([]any)
+	if len(list) != 2 || page["total"] != 6.0 {
+		t.Fatalf("page: %v", page)
+	}
+	id := list[0].(m)["id"].(string)
+	if got := viewer.must("GET", "/credentials/"+id, nil); got["id"] != id || got["siblings"] == nil {
+		t.Errorf("one record: %v", got)
+	}
+	if status, _ := viewer.call("GET", fill("/credentials/{id}"), nil); status != 404 {
+		t.Errorf("an unknown credential: %d", status)
+	}
+	for _, query := range []string{"?limit=0", "?limit=201", "?offset=-1", "?knd=certificate", "?kind=password", "?sort=id;drop", "?q=%00", "?kind=certificate&kind=certificate",
+		"/export", "/export?format=xlsx", "/export?format=csv&limit=1"} {
+		if status, _ := viewer.call("GET", "/credentials"+query, nil); status != 422 {
+			t.Errorf("GET /credentials%s: %d", query, status)
+		}
+	}
+
+	resp, err := viewer.http.Get(e.url + apiPrefix + "/credentials/export?format=csv&kind=client_secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || strings.Count(string(body), "\r\n") != 4 || !strings.Contains(resp.Header.Get("Content-Disposition"), ".csv") ||
+		resp.Header.Get("Content-Type") != "text/csv; charset=utf-8" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("export: %d %v\n%s", resp.StatusCode, resp.Header, body)
+	}
+	if events := fmt.Sprint(admin.must("GET", "/audit/events?limit=5", nil)); !strings.Contains(events, "inventory.exported") {
+		t.Error("the export is missing from the audit log")
+	}
+	limited := false
+	for range 7 {
+		status, _ := viewer.call("GET", "/credentials/export?format=json", nil)
+		limited = limited || status == 429
+	}
+	if !limited {
+		t.Error("exports are not limited")
 	}
 }
 
@@ -631,5 +714,39 @@ func TestSecurityHeadersAndPages(t *testing.T) {
 	}
 	if status, _ := e.visitor().call("GET", "/nothing", nil); status != 404 {
 		t.Errorf("unknown API address: %d", status)
+	}
+}
+
+func TestAlertRoutes(t *testing.T) {
+	e := start(t)
+	admin := e.setup()
+	viewer := e.user(admin, "viewer")
+	in := m{"kind": "webhook", "name": "ops", "address": "https://hooks.example.com/services/s3cr3t", "receives": "all"}
+	out := admin.must("POST", "/alerts/channels", in)
+	if s, _ := out["signing_secret"].(string); !strings.HasPrefix(s, "whsec_") {
+		t.Errorf("signing secret: %q", s)
+	}
+	if status, _ := admin.call("POST", "/alerts/channels", in); status != 422 {
+		t.Errorf("second channel with the same name: %d", status)
+	}
+	id := out["channel"].(m)["id"].(string)
+	if status, _ := admin.call("POST", "/alerts/channels/"+id+"/tests", nil); status != 200 {
+		t.Errorf("test message: %d", status)
+	}
+	if status, _ := admin.call("POST", "/alerts/channels/"+id+"/tests", nil); status != 409 {
+		t.Errorf("second test message: %d", status)
+	}
+	admin.must("PUT", "/alerts/settings", m{"thresholds": []int{45, 5}, "critical_days": 5, "escalate_hours": 12, "scan_hours": 6})
+	seen := fmt.Sprint(admin.must("GET", "/alerts/channels", nil), viewer.must("GET", "/alerts/messages", nil), viewer.must("GET", "/alerts/settings", nil),
+		viewer.must("GET", "/alerts", nil), admin.must("GET", "/audit/events", nil))
+	if strings.Contains(seen, "s3cr3t") || strings.Contains(seen, "whsec_") {
+		t.Error("a webhook's private details can be read back")
+	}
+	if !strings.Contains(seen, "hooks.example.com") || !strings.Contains(seen, "thresholds:[45 5]") || !strings.Contains(seen, "alert.channel_created") {
+		t.Errorf("missing from the answers: %s", seen)
+	}
+	admin.must("DELETE", "/alerts/channels/"+id, nil)
+	if status, _ := admin.call("DELETE", "/alerts/channels/"+id, nil); status != 404 {
+		t.Errorf("removed twice: %d", status)
 	}
 }
