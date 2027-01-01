@@ -27,8 +27,8 @@ type Credential struct {
 	ExternalID string                   `json:"external_id"`
 	Name       *string                  `json:"name"`
 	Thumbprint *string                  `json:"thumbprint"`
-	// ValidFrom is not when the credential was created. No provider so far
-	// reports that.
+	// ValidFrom is not always when the credential was created. Key Vault's
+	// creation date stands in where a secret has no start date.
 	ValidFrom      *time.Time    `json:"valid_from"`
 	ExpiresAt      *time.Time    `json:"expires_at"`
 	Signing        *bool         `json:"signing"`
@@ -46,7 +46,7 @@ type Credential struct {
 	MissingSince   *time.Time    `json:"missing_since"`
 }
 
-// Application is what a credential belongs to.
+// Application is what a credential belongs to, or the vault that holds it.
 type Application struct {
 	ID              string            `json:"id"`
 	Kind            string            `json:"kind"`
@@ -93,7 +93,8 @@ const (
 	NoRenewal RenewalStatus = "none_seen"
 	// LongerExists: the application has another credential of the same kind that
 	// is valid now and expires later. It may be the replacement, or serve
-	// something else. Only a person can tell.
+	// something else. Only a person can tell. It never applies in a vault, whose
+	// contents have nothing to do with each other.
 	LongerExists RenewalStatus = "longer_exists"
 )
 
@@ -150,6 +151,8 @@ var filters = map[string]map[string]string{
 		"client_secret":            `kind = 'client_secret'`,
 		"certificate":              `kind = 'certificate'`,
 		"saml_signing_certificate": `kind = 'saml_signing_certificate'`,
+		"stored_secret":            `kind = 'stored_secret'`,
+		"key":                      `kind = 'key'`,
 	},
 	"expiry": {
 		"expired":        `expires_at <= now()`,
@@ -277,7 +280,7 @@ var facts = `WITH base AS (
 		a.id AS application_id, a.kind AS app_kind, a.external_id AS app_external_id, a.app_id, a.display_name AS app_name,
 		a.managed_by_vendor, a.attributes, a.environment, n.id AS connection_id, n.name AS connection, n.connector,
 		EXISTS (SELECT 1 FROM application_owners o WHERE o.application_id = a.id) AS has_owner,
-		c.missing_since IS NULL AND EXISTS (SELECT 1 FROM credentials l WHERE l.application_id = c.application_id AND l.kind = c.kind AND l.missing_since IS NULL
+		c.missing_since IS NULL AND a.kind <> 'vault' AND EXISTS (SELECT 1 FROM credentials l WHERE l.application_id = c.application_id AND l.kind = c.kind AND l.missing_since IS NULL
 			AND l.expires_at > c.expires_at AND l.expires_at > now() AND (l.valid_from IS NULL OR l.valid_from <= now())) AS longer_exists
 	FROM credentials c JOIN applications a ON a.id = c.application_id JOIN connections n ON n.id = a.connection_id
 ), judged AS (SELECT *, ` + reasonsSQL() + ` AS reasons FROM base

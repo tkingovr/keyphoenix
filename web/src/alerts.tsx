@@ -2,14 +2,12 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { api, type Alert, type AlertMessage, type AlertOverview, type AlertSettings, type Channel } from './api'
 import { DemoLabel } from './connections'
+import { kinds } from './credentials'
 import { useCan } from './session'
 import { Foreign, Unknown } from './text'
 import { Confirm, Form, Input, Problem, date, dateTime, message, useAction, useLoad } from './ui'
 
 const pageSize = 50
-const kinds: Record<NonNullable<Alert['credential_kind']>, string> = {
-  client_secret: 'Client secret', certificate: 'Certificate', saml_signing_certificate: 'SAML signing certificate',
-}
 const endings: Record<NonNullable<Alert['resolution']>, string> = {
   credential_removed: 'It is no longer at the provider.', connection_removed: 'The connection was removed.', expiry_changed: 'Its expiry date changed.',
   not_signing: 'Another certificate signs now.', out_of_range: 'It is outside the thresholds.', over: 'The problem is over.',
@@ -79,7 +77,7 @@ function Row({ alert: a, onDone }: { alert: Alert; onDone: () => Promise<void> }
   const may = useCan('alerts.acknowledge')
   const name = a.subject ? <Foreign>{a.subject}</Foreign> : <Unknown>No name</Unknown>
   const about: Record<Alert['kind'], [ReactNode, ReactNode]> = {
-    credential_expiry: [name, <>{a.credential_kind && kinds[a.credential_kind]} {a.credential_name ? <>“<Foreign>{a.credential_name}</Foreign>”</> : 'without a name'}</>],
+    credential_expiry: [a.credential_id && a.resolution !== 'connection_removed' ? <Link to={`/credentials/${a.credential_id}`}>{name}</Link> : name, <>{a.credential_kind && kinds[a.credential_kind]} {a.credential_name ? <>“<Foreign>{a.credential_name}</Foreign>”</> : 'without a name'}</>],
     certificate_expiry: [<>Keyphoenix’s own certificate for {name}</>, 'Without a valid one, Keyphoenix can no longer read this connection.'],
     scan_problem: [<>Scans of {name} have a problem</>, a.detail],
     delivery_problem: [<>Alerts to {name} do not arrive</>, a.detail],

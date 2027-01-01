@@ -372,6 +372,14 @@ func TestOldLeftovers(t *testing.T) {
 	}
 }
 
+func TestEveryKindHasAName(t *testing.T) {
+	for _, k := range connector.Kinds {
+		if kindText[string(k)] == "" {
+			t.Errorf("messages have no name for %s", k)
+		}
+	}
+}
+
 // Only the credential's absence from a complete scan, or a new date, ends an alert.
 func TestResolution(t *testing.T) {
 	e := start(t)
@@ -382,6 +390,11 @@ func TestResolution(t *testing.T) {
 	if a := e.alerts(false)[0]; !a.NewerExists {
 		t.Error("the newer credential is not mentioned")
 	}
+	e.exec(`UPDATE applications SET kind = 'vault'`)
+	if a := e.alerts(false)[0]; a.NewerExists {
+		t.Error("an unrelated secret in the same vault passes for a newer one")
+	}
+	e.exec(`UPDATE applications SET kind = 'app_registration'`)
 	e.scanned(scan.Partial)
 	e.evaluate()
 	if len(e.alerts(false)) != 1 {

@@ -73,6 +73,7 @@ func toJSON(list []Credential, f Filter) ([]byte, error) {
 
 var kindNames = map[connector.CredentialKind]string{
 	connector.ClientSecret: "Client secret", connector.Certificate: "Certificate", connector.SAMLCertificate: "SAML signing certificate",
+	connector.StoredSecret: "Stored secret", connector.Key: "Key",
 }
 
 var renewalNames = map[RenewalStatus]string{NoRenewal: "None seen", LongerExists: "Later one exists"}

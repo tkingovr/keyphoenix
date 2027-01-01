@@ -418,7 +418,8 @@ func (s *Service) Messages(ctx context.Context, tenant string, limit, offset int
 
 // newer finds a longer-lasting credential of the same kind. It is a fact about
 // the inventory and never a reason to stay silent.
-const newer = `EXISTS (SELECT 1 FROM credentials o JOIN credentials n ON n.application_id = o.application_id AND n.kind = o.kind
+const newer = `EXISTS (SELECT 1 FROM credentials o JOIN applications p ON p.id = o.application_id AND p.kind <> 'vault'
+	JOIN credentials n ON n.application_id = o.application_id AND n.kind = o.kind
 	WHERE a.kind = 'credential_expiry' AND o.id = a.subject_id AND n.missing_since IS NULL AND n.expires_at > o.expires_at)`
 
 const selectAlerts = `SELECT a.id::text, a.kind, a.subject, a.connection_id::text, a.connection_name, a.demonstration,

@@ -178,7 +178,8 @@ func demonstration(m *outgoing) bool {
 	return false
 }
 
-var kindText = map[string]string{"client_secret": "client secret", "certificate": "certificate", "saml_signing_certificate": "SAML signing certificate"}
+var kindText = map[string]string{"client_secret": "client secret", "certificate": "certificate", "saml_signing_certificate": "SAML signing certificate",
+	"stored_secret": "stored secret", "key": "key"}
 
 // sentence describes one alert.
 func sentence(a Alert, now time.Time) string {

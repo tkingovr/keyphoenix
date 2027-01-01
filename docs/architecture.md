@@ -107,11 +107,12 @@ The rules are in [`internal/inventory/risk.go`](../internal/inventory/risk.go). 
 | Expires within 30 days | High |
 | Expires within 90 days, or the provider does not say when | Medium |
 | Expired, but the application has another valid credential of the same type | Medium |
-| The application has no owner | Medium |
+| No owner is known | Medium |
 | A client secret that is valid for more than two years | Medium |
 
 - A SAML certificate that does not sign now is not judged by its expiry. One that signs and has expired is critical even if a newer one waits, because a waiting certificate helps nobody.
 - Renewal status is `longer_exists` if the application has another valid credential of the same type that expires later, and `none_seen` otherwise. The other one may be the replacement or serve something else, so it never lowers the risk of a credential that is about to expire.
+- What a vault holds is unrelated, so Keyphoenix never takes one of its secrets, keys or certificates for the replacement of another, in the inventory or in alerts.
 - A missing credential has no risk. Lists leave it out unless asked.
 - An export needs the same permission as the list. It is recorded in the audit log with its filters, limited to 6 a minute for each person, and refused above 50,000 credentials rather than cut short.
 
