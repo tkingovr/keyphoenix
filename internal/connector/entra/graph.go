@@ -52,25 +52,41 @@ var (
 )
 
 // maxPages bounds one listing, so that an endless chain of next-page links ends.
-const maxPages = 1000
+const maxPages = 10_000
 
-// list reads every page of a Graph collection. A next-page link is checked like
-// any other address before the token is sent to it.
-func list[T any](ctx context.Context, g *graph, address string) ([]T, error) {
-	var all []T
-	for pages := 0; address != ""; pages++ {
-		if pages == maxPages {
-			return nil, errors.New("Microsoft Graph sent more pages than expected")
+// errPages means that a listing does not end, or is larger than Keyphoenix reads.
+var errPages = errors.New("Microsoft Graph sent more pages than expected")
+
+// pages passes each page of a Graph collection to use. A next-page link is
+// checked like any other address before the token is sent to it.
+func pages[T any](ctx context.Context, g *graph, address string, use func([]T) error) error {
+	for n := 0; address != ""; n++ {
+		if n == maxPages {
+			return errPages
 		}
 		var page struct {
 			Value []T    `json:"value"`
 			Next  string `json:"@odata.nextLink"`
 		}
 		if err := g.get(ctx, address, &page); err != nil {
-			return nil, err
+			return err
 		}
-		all = append(all, page.Value...)
+		if err := use(page.Value); err != nil {
+			return err
+		}
+		if page.Next == address {
+			return errPages
+		}
 		address = page.Next
+	}
+	return nil
+}
+
+// list reads every page of a Graph collection.
+func list[T any](ctx context.Context, g *graph, address string) ([]T, error) {
+	var all []T
+	if err := pages(ctx, g, address, func(page []T) error { all = append(all, page...); return nil }); err != nil {
+		return nil, err
 	}
 	return all, nil
 }
@@ -79,6 +95,10 @@ func list[T any](ctx context.Context, g *graph, address string) ([]T, error) {
 type graph struct {
 	http  *http.Client
 	token string
+	// patient calls belong to a scan. They wait longer for Microsoft, and also
+	// repeat a request that failed on the way: one lost answer among thousands
+	// would make the whole scan partial.
+	patient bool
 	// wait is replaced in tests.
 	wait func(context.Context, time.Duration) error
 }
@@ -127,15 +147,19 @@ func (g *graph) get(ctx context.Context, address string, out any) error {
 	if err != nil || u.Scheme != "https" || u.Host != graphHost || u.User != nil {
 		return errors.New("address is not Microsoft Graph")
 	}
+	tries, longest := 3, 30*time.Second
+	if g.patient {
+		tries, longest = 6, 5*time.Minute
+	}
 	for attempt := 0; ; attempt++ {
 		retryAfter, err := g.once(ctx, u, out)
-		if err == nil || retryAfter < 0 || attempt == 3 {
+		if err == nil || retryAfter < 0 || attempt == tries {
 			return err
 		}
 		if retryAfter == 0 {
 			retryAfter = time.Second << attempt
 		}
-		if retryAfter > 30*time.Second {
+		if retryAfter > longest {
 			return err
 		}
 		if err := g.wait(ctx, retryAfter); err != nil {
@@ -146,6 +170,10 @@ func (g *graph) get(ctx context.Context, address string, out any) error {
 
 // once returns a negative duration when trying again would not help.
 func (g *graph) once(ctx context.Context, u *url.URL, out any) (time.Duration, error) {
+	passing := time.Duration(-1) // for trouble that may pass: a scan tries again
+	if g.patient {
+		passing = 0
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return -1, err
@@ -157,12 +185,18 @@ func (g *graph) once(ctx context.Context, u *url.URL, out any) (time.Duration, e
 		if ctx.Err() != nil {
 			return -1, ctx.Err()
 		}
-		return -1, errors.New("Microsoft Graph could not be reached")
+		return passing, errors.New("Microsoft Graph could not be reached")
 	}
 	defer resp.Body.Close()
-	body := io.LimitReader(resp.Body, maxResponse)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	if err != nil {
+		if ctx.Err() != nil {
+			return -1, ctx.Err()
+		}
+		return passing, errors.New("Microsoft Graph stopped in the middle of an answer")
+	}
 	if resp.StatusCode == http.StatusOK {
-		if err := json.NewDecoder(body).Decode(out); err != nil {
+		if err := json.Unmarshal(body, out); err != nil {
 			return -1, errors.New("Microsoft Graph sent an answer that could not be read")
 		}
 		return 0, nil
@@ -172,7 +206,7 @@ func (g *graph) once(ctx context.Context, u *url.URL, out any) (time.Duration, e
 			Code string `json:"code"`
 		} `json:"error"`
 	}
-	_ = json.NewDecoder(body).Decode(&e)
+	_ = json.Unmarshal(body, &e)
 	ge := &graphError{Status: resp.StatusCode, Code: "unknown"}
 	if oDataID.MatchString(e.Error.Code) {
 		ge.Code = e.Error.Code
@@ -180,7 +214,9 @@ func (g *graph) once(ctx context.Context, u *url.URL, out any) (time.Duration, e
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		s, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return time.Duration(max(s, 0)) * time.Second, ge
+		return time.Duration(min(max(s, 0), 86400)) * time.Second, ge
+	case http.StatusInternalServerError, http.StatusBadGateway:
+		return passing, ge
 	}
 	return -1, ge
 }

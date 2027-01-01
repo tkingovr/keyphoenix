@@ -5,9 +5,9 @@ import { Confirm, Form, Input, Problem, date, message, useAction, useLoad } from
 
 const roles: Record<Role, [string, string]> = {
   viewer: ['Viewer', 'Sees everything except people and the audit log.'],
-  operator: ['Operator', 'Also tests connections. Will prepare renewals once those exist.'],
-  approver: ['Approver', 'Sees everything and the audit log. Will approve renewals once those exist.'],
-  admin: ['Administrator', 'Does everything, including connections and people.'],
+  operator: ['Operator', 'Also tests connections, starts scans and takes on alerts. Will prepare renewals once those exist.'],
+  approver: ['Approver', 'Sees everything and the audit log, and takes on alerts. Will approve renewals once those exist.'],
+  admin: ['Administrator', 'Does everything, including connections, alert settings and people.'],
 }
 
 function RoleSelect(props: React.ComponentProps<'select'>) {

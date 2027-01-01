@@ -147,3 +147,9 @@ func Admin(t *testing.T, db *store.DB) *pgxpool.Pool {
 	t.Cleanup(pool.Close)
 	return pool
 }
+
+// URLOf returns the address that Admin uses, for tests that run a database tool.
+func URLOf(db *store.DB) string {
+	u, _ := urls.Load(db)
+	return u.(string)
+}

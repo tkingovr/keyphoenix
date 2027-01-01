@@ -1,11 +1,15 @@
 package httpapi
 
 import (
+	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
+	"github.com/tkingovr/keyphoenix/internal/alert"
 	"github.com/tkingovr/keyphoenix/internal/auth"
 	"github.com/tkingovr/keyphoenix/internal/connection"
+	"github.com/tkingovr/keyphoenix/internal/inventory"
 )
 
 func (s *Server) health(r *request) (any, error) {
@@ -207,6 +211,55 @@ func (s *Server) listScans(r *request) (any, error) {
 	return map[string]any{"scans": scans}, err
 }
 
+func (s *Server) listCredentials(r *request) (any, error) {
+	filter, err := inventory.ParseFilter(r.URL.RawQuery, "limit", "offset")
+	if err != nil {
+		return nil, err
+	}
+	limit, err := queryInt(r, "limit", 50, 1, 200)
+	if err != nil {
+		return nil, err
+	}
+	offset, err := queryInt(r, "offset", 0, 0, 1<<31)
+	if err != nil {
+		return nil, err
+	}
+	return s.Inventory.List(r.Context(), r.principal.Tenant, filter, int(limit), int(offset))
+}
+
+func (s *Server) getCredential(r *request) (any, error) {
+	return s.Inventory.Get(r.Context(), r.principal.Tenant, r.PathValue("id"))
+}
+
+func (s *Server) exportCredentials(r *request) (any, error) {
+	if !s.exports.allow(r.principal.User.ID) {
+		return nil, errTooMany
+	}
+	filter, err := inventory.ParseFilter(r.URL.RawQuery, "format")
+	if err != nil {
+		return nil, err
+	}
+	format := r.URL.Query().Get("format")
+	file, err := s.Inventory.Export(r.Context(), r.principal.Tenant, r.principal.Actor(), filter, format)
+	if err != nil {
+		return nil, err
+	}
+	contentType := "application/json"
+	if format == "csv" {
+		contentType = "text/csv; charset=utf-8"
+	}
+	h := r.w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Disposition", `attachment; filename="keyphoenix-credentials-`+time.Now().UTC().Format(time.DateOnly)+"."+format+`"`)
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Length", strconv.Itoa(len(file)))
+	_, err = r.w.Write(file)
+	if err != nil {
+		slog.Warn("an export did not reach its reader", "error", err) // too late for an error answer
+	}
+	return written{}, nil
+}
+
 func (s *Server) downloadCertificate(r *request) (any, error) {
 	c, err := s.Connections.Get(r.Context(), r.principal, r.PathValue("id"))
 	if err != nil {
@@ -245,6 +298,99 @@ func (s *Server) activateCertificate(r *request) (any, error) {
 		return nil, err
 	}
 	return s.getConnection(r)
+}
+
+func page(r *request) (limit, offset int, err error) {
+	l, err := queryInt(r, "limit", 50, 1, 200)
+	if err != nil {
+		return 0, 0, err
+	}
+	o, err := queryInt(r, "offset", 0, 0, 1<<31-1)
+	return int(l), int(o), err
+}
+
+func (s *Server) listAlerts(r *request) (any, error) {
+	limit, offset, err := page(r)
+	if err != nil {
+		return nil, err
+	}
+	state := r.URL.Query().Get("state")
+	if state != "" && state != "open" && state != "resolved" {
+		return nil, auth.Invalid("state must be open or resolved.")
+	}
+	list, total, err := s.Alerts.List(r.Context(), r.principal.Tenant, state == "resolved", limit, offset)
+	return map[string]any{"alerts": list, "total": total}, err
+}
+
+func (s *Server) acknowledgeAlert(r *request) (any, error) {
+	return nil, s.Alerts.Acknowledge(r.Context(), r.principal, r.PathValue("id"))
+}
+
+func (s *Server) alertSettings(r *request) (any, error) {
+	return s.Alerts.Overview(r.Context(), r.principal.Tenant)
+}
+
+func (s *Server) saveAlertSettings(r *request) (any, error) {
+	in, err := decode[alert.Settings](r)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Alerts.SaveSettings(r.Context(), r.principal, in); err != nil {
+		return nil, err
+	}
+	return s.alertSettings(r)
+}
+
+func (s *Server) listMessages(r *request) (any, error) {
+	limit, offset, err := page(r)
+	if err != nil {
+		return nil, err
+	}
+	list, err := s.Alerts.Messages(r.Context(), r.principal.Tenant, limit, offset)
+	return map[string]any{"messages": list}, err
+}
+
+func (s *Server) listChannels(r *request) (any, error) {
+	list, err := s.Alerts.Channels(r.Context(), r.principal.Tenant)
+	return map[string]any{"channels": list}, err
+}
+
+func (s *Server) createChannel(r *request) (any, error) {
+	in, err := decode[struct {
+		Kind     string `json:"kind"`
+		Name     string `json:"name"`
+		Address  string `json:"address"`
+		Receives string `json:"receives"`
+	}](r)
+	if err != nil {
+		return nil, err
+	}
+	c, secret, err := s.Alerts.CreateChannel(r.Context(), r.principal, in.Kind, in.Name, in.Address, in.Receives)
+	out := map[string]any{"channel": c}
+	if secret != "" {
+		out["signing_secret"] = secret
+	}
+	return out, err
+}
+
+func (s *Server) updateChannel(r *request) (any, error) {
+	in, err := decode[struct {
+		Name     string `json:"name"`
+		Receives string `json:"receives"`
+		Enabled  bool   `json:"enabled"`
+	}](r)
+	if err != nil {
+		return nil, err
+	}
+	return s.Alerts.UpdateChannel(r.Context(), r.principal, r.PathValue("id"), in.Name, in.Receives, in.Enabled)
+}
+
+func (s *Server) deleteChannel(r *request) (any, error) {
+	return nil, s.Alerts.DeleteChannel(r.Context(), r.principal, r.PathValue("id"))
+}
+
+func (s *Server) testChannel(r *request) (any, error) {
+	return s.Alerts.TestChannel(r.Context(), r.principal, r.PathValue("id"))
 }
 
 func (s *Server) listEvents(r *request) (any, error) {
