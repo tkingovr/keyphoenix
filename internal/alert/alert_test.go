@@ -57,6 +57,18 @@ type env struct {
 	registry *connector.Registry
 }
 
+// checkOnly is a connector that can test its connection but cannot scan.
+type checkOnly struct{ connector.Connector }
+
+func (c checkOnly) Describe() connector.Descriptor {
+	d := c.Connector.Describe()
+	d.ID = "check-only"
+	for i := range d.Capabilities {
+		d.Capabilities[i].Level, d.Capabilities[i].Reason = connector.Unavailable, "Made for a test."
+	}
+	return d
+}
+
 // receiver is a webhook receiver that records what arrives.
 type receiver struct {
 	*httptest.Server
@@ -109,7 +121,7 @@ func start(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry, err := connector.NewRegistry(entra.New(), demo.Connector{})
+	registry, err := connector.NewRegistry(entra.New(), demo.Connector{}, checkOnly{demo.Connector{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +570,7 @@ func TestSchedule(t *testing.T) {
 	if err := e.service.SaveSettings(ctx, e.person, Defaults); err != nil {
 		t.Fatal(err)
 	}
-	e.exec(`UPDATE connections SET connector = 'entra'`)
+	e.exec(`UPDATE connections SET connector = 'check-only'`)
 	want(look(day), "0", "a connector that cannot scan yet")
 }
 

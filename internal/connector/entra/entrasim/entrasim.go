@@ -12,10 +12,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +46,12 @@ type Sim struct {
 	Roles              int      // Entra role assignments held by ClientID
 	PageSize           int      // lists longer than this are sent in pages; 0 means one page
 	Certificate        *x509.Certificate
+
+	// Directory is what the tenant contains. Nil means Example().
+	Directory *Directory
+	// Fail, if set, decides the status of a Graph call by its path. 0 lets the
+	// call through, and -1 breaks the connection.
+	Fail func(path string) int
 
 	mu       sync.Mutex
 	calls    []string
@@ -78,6 +86,10 @@ func (s *Sim) RoundTrip(r *http.Request) (*http.Response, error) {
 			s.throttle--
 			header.Set("Retry-After", "1")
 			status, body = graphErr(429, "TooManyRequests")
+		} else if status = s.fail(r.URL.Path); status < 0 {
+			return nil, errors.New("simulator: connection reset")
+		} else if status > 0 {
+			status, body = graphErr(status, "Simulated")
 		} else {
 			status, body = s.graph(r)
 		}
@@ -92,7 +104,25 @@ func (s *Sim) RoundTrip(r *http.Request) (*http.Response, error) {
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Body: io.NopCloser(bytes.NewReader(b)), ContentLength: int64(len(b))}, nil
 }
 
-type obj = map[string]any
+// Object is a record as Graph would send it.
+type Object = map[string]any
+
+type obj = Object
+
+// Directory holds a tenant's records. Owners and Assigned go by object ID.
+// Keyphoenix's own service principal and Microsoft Graph's are always present.
+type Directory struct {
+	Applications, Principals []Object
+	Owners, Assigned         map[string][]Object
+	Grants                   []Object
+}
+
+func (s *Sim) fail(path string) int {
+	if s.Fail == nil {
+		return 0
+	}
+	return s.Fail(path)
+}
 
 func (s *Sim) login(r *http.Request) (int, any) {
 	base := "https://login.microsoftonline.com/" + s.TenantID
@@ -189,6 +219,41 @@ func (s *Sim) graph(r *http.Request) (int, any) {
 	}
 	apps := s.can("Application.Read.All", "Application.ReadWrite.All", "Directory.Read.All")
 	self := "(appId='" + s.ClientID + "')"
+	dir := s.Directory
+	if dir == nil {
+		dir = Example()
+	}
+	if m := related.FindStringSubmatch(r.URL.Path); m != nil {
+		if !apps {
+			return denied()
+		}
+		if m[2] == "owners" {
+			return list(s.owners(dir.Owners[m[1]])...)
+		}
+		items := dir.Assigned[m[1]]
+		if m[1] == graphID {
+			for _, p := range s.Permissions {
+				items = append(slices.Clone(items), obj{"appRoleId": RoleID(p), "principalId": ObjectID, "principalType": "ServicePrincipal",
+					"principalDisplayName": "Keyphoenix", "resourceId": graphID, "resourceDisplayName": "Microsoft Graph"})
+			}
+		}
+		return list(items...)
+	}
+	if m := single.FindStringSubmatch(r.URL.Path); m != nil {
+		if !apps {
+			return denied()
+		}
+		items := append(s.builtIn(), dir.Principals...)
+		if m[1] == "applications" {
+			items = dir.Applications
+		}
+		for _, o := range items {
+			if o["id"] == m[2] {
+				return 200, pick([]obj{o}, r.URL.Query().Get("$select"))[0]
+			}
+		}
+		return graphErr(404, "Request_ResourceNotFound")
+	}
 	switch path := r.URL.Path; path {
 	case "/v1.0/applications", "/v1.0/servicePrincipals",
 		"/v1.0/applications/delta", "/v1.0/servicePrincipals/delta",
@@ -200,9 +265,9 @@ func (s *Sim) graph(r *http.Request) (int, any) {
 		}
 		switch {
 		case path == "/v1.0/applications":
-			return list(application)
+			return list(dir.Applications...)
 		case path == "/v1.0/servicePrincipals":
-			return list(samlApp)
+			return list(append(s.builtIn(), dir.Principals...)...)
 		case strings.HasSuffix(path, "/delta"):
 			return 200, obj{"value": []obj{}, "@odata.deltaLink": "https://graph.microsoft.com" + path + "?$deltatoken=x"}
 		case strings.HasSuffix(path, "/owners"):
@@ -212,15 +277,11 @@ func (s *Sim) graph(r *http.Request) (int, any) {
 		case strings.HasSuffix(path, "/appRoleAssignments"):
 			var out []obj
 			for _, p := range s.Permissions {
-				out = append(out, obj{"appRoleId": roleID(p), "resourceId": graphID, "resourceDisplayName": "Microsoft Graph"})
+				out = append(out, obj{"appRoleId": RoleID(p), "resourceId": graphID, "resourceDisplayName": "Microsoft Graph"})
 			}
 			return list(out...)
 		}
-		roles := []obj{}
-		for _, p := range s.Permissions {
-			roles = append(roles, obj{"id": roleID(p), "value": p})
-		}
-		return 200, obj{"id": graphID, "appRoles": roles}
+		return 200, s.builtIn()[0]
 	case "/v1.0/servicePrincipals" + self:
 		if !apps {
 			return denied()
@@ -243,11 +304,11 @@ func (s *Sim) graph(r *http.Request) (int, any) {
 			return denied()
 		}
 		return list(obj{"id": "u1", "displayName": "Someone"})
-	case "/v1.0/servicePrincipals" + self + "/oauth2PermissionGrants":
+	case "/v1.0/oauth2PermissionGrants":
 		if !s.can("Directory.Read.All") {
 			return denied()
 		}
-		return list()
+		return list(dir.Grants...)
 	case "/v1.0/auditLogs/signIns":
 		if !s.Premium {
 			return graphErr(403, "Authentication_RequestFromNonPremiumTenantOrB2CTenant")
@@ -270,7 +331,8 @@ func (s *Sim) graph(r *http.Request) (int, any) {
 	return graphErr(404, "Request_ResourceNotFound")
 }
 
-func roleID(permission string) string {
+// RoleID is the ID of a Microsoft Graph permission in the imitation tenant.
+func RoleID(permission string) string {
 	sum := sha256.Sum256([]byte(permission))
 	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
@@ -291,24 +353,117 @@ func pick(items []obj, sel string) []obj {
 	return out
 }
 
-// Two records in the documented shape, with both known traps: a secret's hint,
-// and the password entry that belongs to a SAML certificate's key file.
-var (
-	application = obj{
-		"id": "a1", "appId": "c1", "displayName": "Payroll", "createdDateTime": "2025-01-01T00:00:00Z",
-		"keyCredentials": []obj{},
-		"passwordCredentials": []obj{{"customKeyIdentifier": nil, "displayName": "nightly", "endDateTime": "2027-01-01T00:00:00Z",
-			"hint": SecretHint, "keyId": "k1", "secretText": nil, "startDateTime": "2026-01-01T00:00:00Z"}},
+var single = regexp.MustCompile(`^/v1\.0/(applications|servicePrincipals)/([0-9a-f-]{36})$`)
+
+var related = regexp.MustCompile(`^/v1\.0/(?:applications|servicePrincipals)/([0-9a-f-]{36})/(owners|appRoleAssignedTo)$`)
+
+// GraphID is the object ID of Microsoft Graph's service principal in the
+// imitation tenant.
+const GraphID = graphID
+
+// graphPermissions exist in every tenant, besides those granted to ClientID.
+var graphPermissions = []string{"Mail.Send", "User.Read.All"}
+
+func (s *Sim) builtIn() []obj {
+	names := slices.Clone(graphPermissions)
+	for _, p := range s.Permissions {
+		if !slices.Contains(names, p) {
+			names = append(names, p)
+		}
 	}
-	samlApp = obj{
-		"id": "s1", "appId": "c2", "displayName": "Travel", "servicePrincipalType": "Application",
-		"appOwnerOrganizationId": "t1", "preferredSingleSignOnMode": "saml", "preferredTokenSigningKeyThumbprint": "AB12",
-		"keyCredentials": []obj{
-			{"customKeyIdentifier": "qxI=", "displayName": "CN=Travel", "endDateTime": "2027-01-01T00:00:00Z", "keyId": "k2",
-				"startDateTime": "2024-01-01T00:00:00Z", "type": "X509CertAndPassword", "usage": "Sign", "key": nil},
-			{"customKeyIdentifier": "qxI=", "displayName": "CN=Travel", "endDateTime": "2027-01-01T00:00:00Z", "keyId": "k3",
-				"startDateTime": "2024-01-01T00:00:00Z", "type": "AsymmetricX509Cert", "usage": "Verify", "key": nil}},
-		"passwordCredentials": []obj{{"customKeyIdentifier": "qxI=", "displayName": "CN=Travel", "endDateTime": "2027-01-01T00:00:00Z",
-			"hint": SecretHint, "keyId": "k2", "secretText": nil, "startDateTime": "2024-01-01T00:00:00Z"}},
+	roles := []obj{}
+	for _, p := range names {
+		roles = append(roles, obj{"id": RoleID(p), "value": p})
 	}
+	return []obj{
+		{"id": graphID, "appId": "00000003-0000-0000-c000-000000000000", "displayName": "Microsoft Graph", "servicePrincipalType": "Application",
+			"appOwnerOrganizationId": "f8cdef31-a31e-4b4a-93e4-5f571e91255a", "accountEnabled": true, "appRoles": roles},
+		{"id": ObjectID, "appId": s.ClientID, "displayName": "Keyphoenix", "servicePrincipalType": "Application",
+			"appOwnerOrganizationId": s.TenantID, "accountEnabled": true},
+	}
+}
+
+// owners hides names from an identity that may not read users, as Graph does.
+func (s *Sim) owners(items []obj) []obj {
+	if s.can("User.Read.All", "Directory.Read.All") {
+		return items
+	}
+	out := make([]obj, len(items))
+	for i, o := range items {
+		out[i] = obj{"@odata.type": o["@odata.type"], "id": o["id"], "displayName": nil}
+	}
+	return out
+}
+
+// Object IDs in Example.
+const (
+	PayrollApp       = "a0000000-0000-4000-8000-000000000001"
+	PayrollPrincipal = "a0000000-0000-4000-8000-000000000002"
+	TravelPrincipal  = "a0000000-0000-4000-8000-000000000003"
+	SurveyPrincipal  = "a0000000-0000-4000-8000-000000000004"
+	ManagedPrincipal = "a0000000-0000-4000-8000-000000000005"
+	StaffGroup       = "a0000000-0000-4000-8000-000000000006"
+	Person           = "a0000000-0000-4000-8000-000000000007"
+	PersonName       = "Example Owner"
+	AssignedPerson   = "CANARY-assigned-person"
 )
+
+func key(id, thumb, name, from, until, kind, usage string) obj {
+	return obj{"customKeyIdentifier": thumb, "displayName": name, "startDateTime": from, "endDateTime": until, "keyId": id, "type": kind, "usage": usage, "key": nil}
+}
+
+func password(id string, thumb any, name, from, until string) obj {
+	return obj{"customKeyIdentifier": thumb, "displayName": name, "startDateTime": from, "endDateTime": until, "keyId": id, "hint": SecretHint, "secretText": nil}
+}
+
+// Thumbprints in the two forms Graph uses for customKeyIdentifier.
+const (
+	thumbOld    = "2iD8ppbE+D6Kmu1ZvjM2jtQh88E="                             // 20 bytes: DA20FCA6…
+	hexOld      = "DA20FCA696C4F83E8A9AED59BE33368ED421F3C1"                 // thumbOld as people see it; from Microsoft's documentation
+	thumbNew    = "MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQ==" // 40 characters: 1111…
+	thumbClient = "AAECAwQFBgcICQoLDA0ODxAREhM="
+)
+
+// Example is a small tenant in the documented shape, with the known traps: a
+// secret's hint, a SAML certificate that appears as three entries, and names
+// that Graph leaves out.
+func Example() *Directory {
+	const own = "11111111-1111-4111-8111-111111111111"
+	return &Directory{
+		Applications: []obj{{
+			"id": PayrollApp, "appId": "c0000000-0000-4000-8000-000000000001", "displayName": "Payroll", "createdDateTime": "2025-01-01T00:00:00Z",
+			"keyCredentials":      []obj{key("b0000000-0000-4000-8000-000000000002", thumbClient, "CN=payroll", "2026-01-01T00:00:00Z", "2027-06-01T00:00:00Z", "AsymmetricX509Cert", "Verify")},
+			"passwordCredentials": []obj{password("b0000000-0000-4000-8000-000000000001", nil, "nightly", "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z")},
+		}},
+		Principals: []obj{
+			{"id": PayrollPrincipal, "appId": "c0000000-0000-4000-8000-000000000001", "displayName": "Payroll", "servicePrincipalType": "Application",
+				"appOwnerOrganizationId": own, "accountEnabled": true, "appRoles": []obj{{"id": RoleID("Pay.Read"), "value": "Pay.Read"}}},
+			{"id": TravelPrincipal, "appId": "c0000000-0000-4000-8000-000000000002", "displayName": "Travel", "servicePrincipalType": "Application",
+				"appOwnerOrganizationId": own, "accountEnabled": true, "preferredSingleSignOnMode": "saml",
+				"preferredTokenSigningKeyThumbprint": hexOld,
+				"keyCredentials": []obj{
+					key("b0000000-0000-4000-8000-000000000011", thumbOld, "CN=Travel", "2024-01-01T00:00:00Z", "2027-01-01T00:00:00Z", "X509CertAndPassword", "Sign"),
+					key("b0000000-0000-4000-8000-000000000012", thumbOld, "CN=Travel", "2024-01-01T00:00:00Z", "2027-01-01T00:00:00Z", "AsymmetricX509Cert", "Verify"),
+					key("b0000000-0000-4000-8000-000000000013", thumbNew, "CN=Travel", "2026-12-01T00:00:00Z", "2029-12-01T00:00:00Z", "X509CertAndPassword", "Sign"),
+					key("b0000000-0000-4000-8000-000000000014", thumbNew, "CN=Travel", "2026-12-01T00:00:00Z", "2029-12-01T00:00:00Z", "AsymmetricX509Cert", "Verify")},
+				"passwordCredentials": []obj{
+					password("b0000000-0000-4000-8000-000000000011", thumbOld, "CN=Travel", "2024-01-01T00:00:00Z", "2027-01-01T00:00:00Z"),
+					password("b0000000-0000-4000-8000-000000000013", thumbNew, "CN=Travel", "2026-12-01T00:00:00Z", "2029-12-01T00:00:00Z")}},
+			{"id": SurveyPrincipal, "appId": "c0000000-0000-4000-8000-000000000003", "displayName": "Survey", "servicePrincipalType": "Application",
+				"appOwnerOrganizationId": "d0000000-0000-4000-8000-000000000001", "accountEnabled": false, "preferredSingleSignOnMode": nil},
+			{"id": ManagedPrincipal, "appId": "c0000000-0000-4000-8000-000000000004", "displayName": "vm-1", "servicePrincipalType": "ManagedIdentity",
+				"keyCredentials": []obj{key("b0000000-0000-4000-8000-000000000021", thumbClient, "CN=vm-1", "2026-12-01T00:00:00Z", "2027-03-01T00:00:00Z", "AsymmetricX509Cert", "Verify")}},
+		},
+		Owners: map[string][]obj{
+			PayrollApp: {{"@odata.type": "#microsoft.graph.user", "id": Person, "displayName": PersonName, "mail": PrivateNote}},
+		},
+		Assigned: map[string][]obj{
+			graphID: {{"appRoleId": RoleID("Mail.Send"), "principalId": PayrollPrincipal, "principalType": "ServicePrincipal", "principalDisplayName": "Payroll"},
+				{"appRoleId": RoleID("User.Read.All"), "principalId": PayrollPrincipal, "principalType": "ServicePrincipal", "principalDisplayName": "Payroll"}},
+			PayrollPrincipal: {{"appRoleId": RoleID("Pay.Read"), "principalId": ManagedPrincipal, "principalType": "ServicePrincipal", "principalDisplayName": "vm-1"}},
+			TravelPrincipal: {{"appRoleId": "00000000-0000-0000-0000-000000000000", "principalId": StaffGroup, "principalType": "Group", "principalDisplayName": "Staff"},
+				{"appRoleId": "00000000-0000-0000-0000-000000000000", "principalId": Person, "principalType": "User", "principalDisplayName": AssignedPerson}},
+		},
+		Grants: []obj{{"clientId": SurveyPrincipal, "resourceId": graphID, "consentType": "AllPrincipals", "scope": " User.Read openid"}},
+	}
+}

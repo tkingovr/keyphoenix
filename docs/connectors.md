@@ -34,7 +34,7 @@ A connector links Keyphoenix to one kind of provider. Connectors are compiled in
 
 | Connector | Discovery, metadata, dependencies | Changes | Health |
 |---|---|---|---|
-| Microsoft Entra ID | Not built; tests its connection | Read-only | Not built |
+| Microsoft Entra ID | Discovery supported; metadata and dependencies partial. [What it finds](entra-graph-calls.md#what-a-scan-finds). Not proven against a real tenant | Read-only | Not built |
 | Demonstration | Supported, with made-up data | Read-only | Not built |
 
 Scans save what discovery finds. See [how scans work](architecture.md#scans).
@@ -44,6 +44,8 @@ Scans save what discovery finds. See [how scans work](architecture.md#scans).
 - **Emit an application once, complete**, with its owners, credentials and inferred dependencies. After a scan without gaps, whatever was left out is treated as gone.
 - **Report a `Gap` when something that should be readable was not**, such as a page that failed to load. One gap makes the whole scan partial, and then nothing is marked as missing.
 - **Do not report a `Gap` for optional details the connection has no permission for.** It would make every scan partial, so removals would never be noticed. Leave the detail empty, which means unknown, and let `Check` name the missing permission.
+- **Do not let one odd record hold up the scan.** Anyone who may register an application controls its names and details. Leave out nothing silently, but keep gaps for answers that did not arrive.
+- **Check names before joining them into one text.** Text that looks like a secret is redacted as a whole when it is saved, so one hostile name could hide everything beside it.
 - **Return a `*connector.Failure`** when an administrator can act on the reason. Its text is shown to people. Other errors go to the server's log only.
 - **Set `TargetID` on a dependency** if the provider identifies the other side. It links the two records.
 
