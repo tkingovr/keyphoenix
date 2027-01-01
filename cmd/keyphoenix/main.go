@@ -26,6 +26,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/connector/demo"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra"
 	"github.com/tkingovr/keyphoenix/internal/httpapi"
+	"github.com/tkingovr/keyphoenix/internal/inventory"
 	"github.com/tkingovr/keyphoenix/internal/scan"
 	"github.com/tkingovr/keyphoenix/internal/secretbox"
 	"github.com/tkingovr/keyphoenix/internal/store"
@@ -269,7 +270,8 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	checkpoints := checkpointFile(cfg.CheckpointFile)
-	handler, err := (&httpapi.Server{DB: db, Auth: accounts, Connections: connections, Scans: scan.New(db, log, registry), Alerts: alerts, Registry: registry, Log: log,
+	handler, err := (&httpapi.Server{DB: db, Auth: accounts, Connections: connections, Scans: scan.New(db, log, registry), Registry: registry, Log: log,
+		Alerts: alerts, Inventory: inventory.New(db, log, registry),
 		Checkpoints: checkpoints.read, Pages: web.Pages(), SecureCookies: cfg.SecureCookies(),
 		PublicOrigin: cfg.PublicURL.Scheme + "://" + cfg.PublicURL.Host, TrustedProxies: cfg.TrustedProxies}).Handler()
 	if err != nil {
