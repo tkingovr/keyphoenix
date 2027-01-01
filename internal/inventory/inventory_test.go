@@ -133,6 +133,22 @@ func TestRisk(t *testing.T) {
 		{e.credential(saml, "saml_signing_certificate", "unclear", "-1", "20"), "high", "expires_30", NoRenewal},
 		{e.credential(saml, "saml_signing_certificate", "future", "10", "900", "signing", "false"), "low", "not_signing", NoRenewal},
 	}
+	// Other secrets in a vault say nothing about this one, however long they last.
+	vault := e.app("Vault", "Ada")
+	if _, err := e.admin.Exec(ctx, `UPDATE applications SET kind = 'vault' WHERE id = $1`, vault); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"stored_secret", "key", "certificate"} {
+		add := func(name, until, level, reasons string) {
+			cases = append(cases, struct {
+				id, level, reasons string
+				renewal            RenewalStatus
+			}{e.credential(vault, kind, kind+name, "-900", until), level, reasons, NoRenewal})
+		}
+		add("expired", "-1", "critical", "expired_in_vault")
+		add("soon", "5", "critical", "expires_7")
+		add("later", "300", "low", "")
+	}
 	for _, c := range cases {
 		d, err := e.service.Get(ctx, e.db.DefaultTenant, c.id)
 		if err != nil {
@@ -147,6 +163,15 @@ func TestRisk(t *testing.T) {
 		}
 		if level != c.level || strings.Join(codes, " ") != c.reasons || d.RenewalStatus != c.renewal {
 			t.Errorf("%s: %q because of %v, renewal %s; want %q because of %q, renewal %s", *d.Name, level, codes, d.RenewalStatus, c.level, c.reasons, c.renewal)
+		}
+	}
+}
+
+// A kind without a filter or a name would be shown, but could not be found or read.
+func TestEveryKindIsKnown(t *testing.T) {
+	for _, k := range connector.Kinds {
+		if filters["kind"][string(k)] == "" || kindNames[k] == "" {
+			t.Errorf("%s has no filter or no name", k)
 		}
 	}
 }

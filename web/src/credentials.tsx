@@ -6,8 +6,9 @@ import { Lifetime, daysLeft } from './lifetime'
 import { Foreign, Unknown } from './text'
 import { Problem, date, dateTime, useAction, useLoad } from './ui'
 
-const kinds: Record<Kind, string> = {
+export const kinds: Record<Kind, string> = {
   client_secret: 'Client secret', certificate: 'Certificate', saml_signing_certificate: 'SAML signing certificate',
+  stored_secret: 'Stored secret', key: 'Key',
 }
 const levels: Record<RiskLevel, string> = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' }
 const renewals: Record<Credential['renewal_status'], string> = { none_seen: 'None seen', longer_exists: 'Later one exists' }
@@ -24,7 +25,7 @@ const choices: [string, string, Record<string, string>][] = [
 ]
 
 const columns: [string, string][] = [
-  ['application', 'Application'], ['expires_at', 'Expires'], ['risk', 'Risk'], ['kind', 'Type'], ['owner', 'Owner'], ['renewal_status', 'Renewal'],
+  ['application', 'Application or vault'], ['expires_at', 'Expires'], ['risk', 'Risk'], ['kind', 'Type'], ['owner', 'Owner'], ['renewal_status', 'Renewal'],
 ]
 
 const pageSize = 50
@@ -220,6 +221,7 @@ export function CredentialPageView() {
   if (error) return <><Problem>{error}</Problem><p><Link to="/credentials">Go to credentials</Link></p></>
   if (!c) return null
   const app = c.application
+  const vault = app.kind === 'vault'
   return (
     <>
       <header className="page">
@@ -249,7 +251,7 @@ export function CredentialPageView() {
 
       <section>
         <h2>Owners</h2>
-        {c.owners.length === 0 ? <p>No owner is listed for this application.</p> : (
+        {c.owners.length === 0 ? <p>{vault ? 'The provider does not say who owns what is in a vault.' : 'No owner is listed for this application.'}</p> : (
           <ul className="plain-list">{c.owners.map((o, i) => <li key={i}><OwnerName owner={o} />{o.name && o.contact && <small><Foreign>{o.contact}</Foreign></small>}{o.origin === 'manual' && <small>Added by a person in Keyphoenix</small>}</li>)}</ul>
         )}
       </section>
@@ -273,7 +275,8 @@ export function CredentialPageView() {
         <h2>Renewal</h2>
         <p>{c.renewal_status === 'longer_exists'
           ? 'The application has another credential of this type that expires later. Keyphoenix cannot tell whether it replaces this one.'
-          : 'Keyphoenix sees no sign of a renewal.'}</p>
+          : vault ? 'Keyphoenix cannot tell. What a vault holds is unrelated, so a later expiry date there is no sign of a renewal.'
+            : 'Keyphoenix sees no sign of a renewal.'}</p>
         <ul className="facts">
           {c.renewal_methods.map((m) => (
             <li key={m.capability}><span>{methods[m.capability]}</span><div><p>{support[m.level]}.{m.reason && ` ${m.reason}`}</p></div></li>
@@ -283,7 +286,7 @@ export function CredentialPageView() {
 
       {c.siblings.length > 0 && (
         <section>
-          <h2>Other credentials of this application</h2>
+          <h2>{vault ? 'Also in this vault' : 'Other credentials of this application'}</h2>
           <ul className="rows">
             {c.siblings.map((x) => (
               <li key={x.id}>
@@ -300,14 +303,15 @@ export function CredentialPageView() {
       <section>
         <h2>Record</h2>
         <dl className="record">
-          <Fact name="Identity provider">{c.provider.name}</Fact>
+          <Fact name={vault ? 'Provider' : 'Identity provider'}>{c.provider.name}</Fact>
           <Fact name="Connection"><Link to={`/connections/${c.provider.connection_id}`}>{c.provider.connection}</Link></Fact>
           <Fact name="Environment">{c.environment && <Foreign>{c.environment}</Foreign>}</Fact>
-          <Fact name="Application type">{app.kind === 'app_registration' ? 'App registration' : 'Enterprise application'}{app.managed_by_vendor && ', registered by its vendor'}</Fact>
-          <Fact name="Client ID" id>{app.client_id && <Foreign>{app.client_id}</Foreign>}</Fact>
+          <Fact name={vault ? 'Kept in' : 'Application type'}>{vault ? 'Key vault' : app.kind === 'app_registration' ? 'App registration' : 'Enterprise application'}{app.managed_by_vendor && ', registered by its vendor'}</Fact>
+          {vault ? <Fact name="Vault address" id><Foreign>{app.external_id}</Foreign></Fact>
+            : <Fact name="Client ID" id>{app.client_id && <Foreign>{app.client_id}</Foreign>}</Fact>}
           <Fact name="Credential ID" id><Foreign>{c.external_id}</Foreign></Fact>
-          {c.kind !== 'client_secret' && <Fact name="Thumbprint" id>{c.thumbprint && <Foreign>{c.thumbprint.match(/.{1,4}/gu)!.join(' ')}</Foreign>}</Fact>}
-          <Fact name="Created"><Unknown>Not reported by the provider</Unknown></Fact>
+          {(c.kind === 'certificate' || c.kind === 'saml_signing_certificate') && <Fact name="Thumbprint" id>{c.thumbprint && <Foreign>{c.thumbprint.match(/.{1,4}/gu)!.join(' ')}</Foreign>}</Fact>}
+          <Fact name="Created"><Unknown>Not recorded</Unknown></Fact>
           <Fact name="Valid from">{c.valid_from && dateTime(c.valid_from)}</Fact>
           <Fact name="Expires">{c.expires_at && dateTime(c.expires_at)}</Fact>
           <Fact name="First seen">{dateTime(c.first_seen_at)}</Fact>

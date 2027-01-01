@@ -26,7 +26,7 @@ export type Scan = {
 export type Alert = {
   id: string; kind: 'credential_expiry' | 'certificate_expiry' | 'scan_problem' | 'delivery_problem'
   subject: string | null; connection_id: string | null; connection_name: string | null; demonstration: boolean
-  credential_id: string | null; credential_kind: 'client_secret' | 'certificate' | 'saml_signing_certificate' | null; credential_name: string | null
+  credential_id: string | null; credential_kind: Kind | null; credential_name: string | null
   expires_at: string | null; detail: string; critical: boolean; escalations: number; newer_exists: boolean
   opened_at: string; acknowledged_at: string | null; acknowledged_by: string | null; resolved_at: string | null
   resolution: 'credential_removed' | 'connection_removed' | 'expiry_changed' | 'not_signing' | 'out_of_range' | 'over' | null
@@ -39,13 +39,13 @@ export type AlertMessage = {
   status: 'waiting' | 'sending' | 'sent' | 'failed'; created_at: string; finished_at: string | null; next_attempt_at: string | null
   failures: number; problem: string | null; alerts: number; escalated: number
 }
-export type Kind = 'client_secret' | 'certificate' | 'saml_signing_certificate'
+export type Kind = 'client_secret' | 'certificate' | 'saml_signing_certificate' | 'stored_secret' | 'key'
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical'
 export type Credential = {
   id: string; kind: Kind; external_id: string; name: string | null; thumbprint: string | null
   valid_from: string | null; expires_at: string | null; signing: boolean | null; environment: string | null
   application: {
-    id: string; kind: 'app_registration' | 'service_principal'; external_id: string; client_id: string | null; name: string | null
+    id: string; kind: 'app_registration' | 'service_principal' | 'vault'; external_id: string; client_id: string | null; name: string | null
     managed_by_vendor: boolean; attributes: Record<string, string>
   }
   provider: { name: string; demonstration: boolean; connection_id: string; connection: string }

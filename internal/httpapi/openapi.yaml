@@ -452,7 +452,7 @@ paths:
 components:
   parameters:
     InventoryQ: {name: q, in: query, description: "Part of an application, credential or owner name, an identifier or a thumbprint.", schema: {type: string, maxLength: 200}}
-    InventoryKind: {name: kind, in: query, schema: {type: string, enum: [client_secret, certificate, saml_signing_certificate]}}
+    InventoryKind: {name: kind, in: query, schema: {type: string, enum: [client_secret, certificate, saml_signing_certificate, stored_secret, key]}}
     InventoryExpiry: {name: expiry, in: query, description: The within filters leave out what has expired., schema: {type: string, enum: [expired, within_7_days, within_30_days, within_90_days, later, unknown]}}
     InventoryRisk: {name: risk, in: query, schema: {type: string, enum: [low, medium, high, critical]}}
     InventoryOwner: {name: owner, in: query, schema: {type: string, enum: [any, none]}}
@@ -702,13 +702,13 @@ components:
         connection_name: {type: [string, "null"]}
         demonstration: {type: boolean, description: It is about made-up data.}
         credential_id: {type: [string, "null"]}
-        credential_kind: {type: [string, "null"], enum: [client_secret, certificate, saml_signing_certificate, null]}
+        credential_kind: {type: [string, "null"], enum: [client_secret, certificate, saml_signing_certificate, stored_secret, key, null]}
         credential_name: {type: [string, "null"]}
         expires_at: {type: [string, "null"], format: date-time}
         detail: {type: string}
         critical: {type: boolean}
         escalations: {type: integer, description: How often it was escalated.}
-        newer_exists: {type: boolean, description: The application has a longer-lasting credential of the same kind. That does not prove that anything uses it.}
+        newer_exists: {type: boolean, description: The application has a longer-lasting credential of the same kind. That does not prove that anything uses it. Always false for a vault.}
         opened_at: {type: string, format: date-time}
         acknowledged_at: {type: [string, "null"], format: date-time}
         acknowledged_by: {type: [string, "null"]}
@@ -791,10 +791,10 @@ components:
         messages: {type: array, items: {$ref: '#/components/schemas/Message'}}
     Credential:
       type: object
-      description: Never contains a secret value. No provider so far reports when a credential was created; valid_from is the nearest fact.
+      description: Never contains a secret value. valid_from is the nearest fact to when a credential was created.
       properties:
         id: {type: string}
-        kind: {type: string, enum: [client_secret, certificate, saml_signing_certificate]}
+        kind: {type: string, enum: [client_secret, certificate, saml_signing_certificate, stored_secret, key]}
         external_id: {type: string, description: The provider's identifier.}
         name: {type: [string, "null"]}
         thumbprint: {type: [string, "null"]}
@@ -806,7 +806,7 @@ components:
           type: object
           properties:
             id: {type: string}
-            kind: {type: string, enum: [app_registration, service_principal]}
+            kind: {type: string, enum: [app_registration, service_principal, vault]}
             external_id: {type: string}
             client_id: {type: [string, "null"]}
             name: {type: [string, "null"]}
@@ -858,6 +858,7 @@ components:
           description: >-
             longer_exists: the application has another valid credential of this
             kind that expires later. It may or may not be the replacement.
+            Never given for what a vault holds, which is unrelated.
         renewal_methods:
           type: array
           items:

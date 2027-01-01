@@ -49,6 +49,15 @@ func TestKeyVaultConnectionFromStartToFinish(t *testing.T) {
 		t.Errorf("scan: %v", s)
 	}
 
+	// What the vaults hold is in the inventory, under its own types.
+	found := admin.must("GET", "/credentials?kind=stored_secret&q=sql-password", nil)
+	if list := found["credentials"].([]any); len(list) != 1 || list[0].(m)["application"].(m)["kind"] != "vault" || list[0].(m)["risk"].(m)["level"] != "critical" {
+		t.Errorf("inventory: %v", found)
+	}
+	if keys := admin.must("GET", "/credentials?kind=key", nil); keys["total"] != 1.0 {
+		t.Errorf("keys: %v", keys)
+	}
+
 	// Lost access must not look like deleted secrets, whichever way it is lost.
 	pay, actions, data := e.vaults.Vaults[0], e.vaults.Actions, e.vaults.DataActions
 	pay.Refuses = "ForbiddenByFirewall"

@@ -35,6 +35,8 @@ var expiryRules = []rule{
 	{"expiry_unknown", "medium", "The provider does not say when it expires.", `expires_at IS NULL`},
 	{"expired_longer_exists", "medium", "Expired. The application has another credential of this type that is still valid. Check that nothing uses this one.",
 		`expires_at <= now() AND longer_exists AND kind <> 'saml_signing_certificate'`},
+	// A vault does not refuse a secret because it expired.
+	{"expired_in_vault", "critical", "Expired. The vault may still hand it out, but what it opens may no longer accept it.", `expires_at <= now() AND app_kind = 'vault'`},
 	{"expired", "critical", "Expired. Whatever still uses it no longer works.", `expires_at <= now()`},
 	{"expires_7", "critical", "Expires within 7 days.", within(7)},
 	{"expires_30", "high", "Expires within 30 days.", within(30)},
@@ -42,7 +44,7 @@ var expiryRules = []rule{
 }
 
 var otherRules = []rule{
-	{"no_owner", "medium", "The application has no owner, so nobody is known to be responsible for renewing it.", `NOT has_owner`},
+	{"no_owner", "medium", "No owner is known, so nobody is known to be responsible for renewing it.", `NOT has_owner`},
 	{"long_lived", "medium", "A client secret that is valid for more than two years. If it leaks, it stays useful for a long time.",
 		`kind = 'client_secret' AND expires_at > valid_from + interval '2 years 1 day'`},
 }

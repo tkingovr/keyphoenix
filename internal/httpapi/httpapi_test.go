@@ -700,6 +700,34 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	}
 }
 
+func TestOpenAPIListsEveryKind(t *testing.T) {
+	found := 0
+	for _, list := range regexp.MustCompile(`enum: \[([^\]]*)\]`).FindAllStringSubmatch(string(openAPI), -1) {
+		values := strings.Split(list[1], ", ")
+		for first, all := range map[string][]string{"client_secret": kindNames(), "app_registration": connector.ApplicationKinds} {
+			if !slices.Contains(values, first) {
+				continue
+			}
+			found++
+			for _, k := range all {
+				if !slices.Contains(values, k) {
+					t.Errorf("openapi.yaml lacks %s in %s", k, list[0])
+				}
+			}
+		}
+	}
+	if found < 5 {
+		t.Errorf("found only %d lists of kinds", found)
+	}
+}
+
+func kindNames() (names []string) {
+	for _, k := range connector.Kinds {
+		names = append(names, string(k))
+	}
+	return names
+}
+
 func TestSecurityHeadersAndPages(t *testing.T) {
 	e := start(t)
 	for _, path := range []string{"/", "/connections/abc", apiPrefix + "/setup"} {
