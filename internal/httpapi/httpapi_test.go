@@ -34,6 +34,8 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/connector/demo"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra/entrasim"
+	"github.com/tkingovr/keyphoenix/internal/connector/okta"
+	"github.com/tkingovr/keyphoenix/internal/connector/okta/oktasim"
 	"github.com/tkingovr/keyphoenix/internal/inventory"
 	"github.com/tkingovr/keyphoenix/internal/scan"
 	"github.com/tkingovr/keyphoenix/internal/secretbox"
@@ -51,6 +53,7 @@ type env struct {
 	t      *testing.T
 	url    string
 	sim    *entrasim.Sim
+	okta   *oktasim.Sim
 	admin  *pgxpool.Pool // the database, without restrictions
 	log    *audit.Log
 	server *Server
@@ -72,7 +75,8 @@ func start(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	sim := &entrasim.Sim{TenantID: tenantID, ClientID: clientID, Permissions: []string{"Application.Read.All"}}
-	registry, err := connector.NewRegistry(entra.NewWithClient(sim.Client()), demo.Connector{})
+	oktaSim := &oktasim.Sim{Scopes: []string{"okta.apps.read", "okta.roles.read"}, Role: "CUSTOM"}
+	registry, err := connector.NewRegistry(entra.NewWithClient(sim.Client()), okta.NewWithClient(oktaSim.Client()), demo.Connector{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +105,7 @@ func start(t *testing.T) *env {
 	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &env{t: t, url: srv.URL, sim: sim, admin: storetest.Admin(t, db), log: log, server: s, runner: runner}
+	return &env{t: t, url: srv.URL, sim: sim, okta: oktaSim, admin: storetest.Admin(t, db), log: log, server: s, runner: runner}
 }
 
 func (e *env) visitor() *person {

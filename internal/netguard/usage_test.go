@@ -30,10 +30,11 @@ var unguarded = map[string][]string{
 var exceptions = map[string]string{
 	"cmd/keyphoenix/main.go":                        "healthcheck", // asks this machine's own server
 	"internal/connector/entra/entrasim/entrasim.go": "",            // answers in memory; only tests may import it
+	"internal/connector/okta/oktasim/oktasim.go":    "",            // the same
 }
 
 // testOnly packages may not be imported by code that ships.
-var testOnly = []string{"/internal/connector/entra/entrasim", "/internal/connector/connectortest", "/internal/store/storetest"}
+var testOnly = []string{"/internal/connector/entra/entrasim", "/internal/connector/okta/oktasim", "/internal/connector/connectortest", "/internal/store/storetest"}
 
 // unguardedUses lists the uses of an unguarded client in one file. A pointer
 // type such as *http.Client is allowed, because it only passes a client on.

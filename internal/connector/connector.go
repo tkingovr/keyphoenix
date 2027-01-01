@@ -78,8 +78,13 @@ type Field struct {
 	Key      string `json:"key"`
 	Label    string `json:"label"`
 	Help     string `json:"help"`
-	Format   string `json:"format"` // guid or boolean
+	Format   string `json:"format"` // guid, boolean, host or text
 	Required bool   `json:"required"`
+	// Valid and Example are needed for host and text. Valid must accept only
+	// identifiers, never something long enough to be a secret. A host is where
+	// the connector will send its sign-in, so name the provider's own domains.
+	Valid   func(string) bool `json:"-"`
+	Example string            `json:"example,omitempty"`
 	// Fixed fields say which provider account this is. They cannot change once
 	// records exist, or two accounts' records would mix.
 	Fixed bool `json:"fixed"`
@@ -94,9 +99,12 @@ type Descriptor struct {
 	// one must be labelled.
 	Demonstration bool `json:"demonstration"`
 	// UsesCertificate: Keyphoenix signs in with a certificate it creates.
-	UsesCertificate bool      `json:"uses_certificate"`
-	Fields          []Field   `json:"fields"`
-	Capabilities    []Support `json:"capabilities"`
+	UsesCertificate bool `json:"uses_certificate"`
+	// PublicKeyOnly: the provider takes the certificate's public key, as a JSON
+	// Web Key, and not the certificate itself.
+	PublicKeyOnly bool      `json:"public_key_only"`
+	Fields        []Field   `json:"fields"`
+	Capabilities  []Support `json:"capabilities"`
 }
 
 // Level returns the declared level, or Unavailable.
@@ -283,6 +291,11 @@ func checkDescriptor(c Connector, d Descriptor) error {
 	if d.ID == "" || d.Name == "" {
 		return errors.New("needs an id and a name")
 	}
+	for _, f := range d.Fields {
+		if (f.Format == "host" || f.Format == "text") && (f.Valid == nil || f.Example == "") {
+			return fmt.Errorf("setting %s needs a rule and an example", f.Key)
+		}
+	}
 	_, discovers := c.(Discoverer)
 	for _, kind := range Kinds {
 		for _, cp := range Capabilities {
@@ -448,7 +461,10 @@ func CleanConfig(d Descriptor, in map[string]string) (map[string]string, error) 
 		}
 	}
 	for _, f := range d.Fields {
-		v := strings.ToLower(strings.TrimSpace(in[f.Key]))
+		v := strings.TrimSpace(in[f.Key])
+		if f.Format != "text" { // which can be case-sensitive
+			v = strings.ToLower(v)
+		}
 		if v == "" {
 			if f.Required {
 				return nil, fmt.Errorf("Enter the %s.", f.Label)
@@ -463,6 +479,10 @@ func CleanConfig(d Descriptor, in map[string]string) (map[string]string, error) 
 		case "boolean":
 			if v != "true" && v != "false" {
 				return nil, fmt.Errorf("%s must be true or false.", f.Label)
+			}
+		case "host", "text":
+			if !f.Valid(v) {
+				return nil, fmt.Errorf("%s must look like %s.", f.Label, f.Example)
 			}
 		default:
 			return nil, fmt.Errorf("%s has an unknown format.", f.Label)

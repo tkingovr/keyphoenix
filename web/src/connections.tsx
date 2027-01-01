@@ -29,8 +29,8 @@ export function Connections() {
       <Problem>{error}</Problem>
       {list?.length === 0 && (
         <section className="empty">
-          <h2>Connect Microsoft Entra ID</h2>
-          <p>Keyphoenix reads your tenant to find secrets and certificates before they expire. It asks for read access only and changes nothing in Entra.</p>
+          <h2>Connect your identity provider</h2>
+          <p>Keyphoenix reads Microsoft Entra ID or Okta to find secrets and certificates before they expire. It asks for read access only and changes nothing there.</p>
           {manage
             ? <div className="actions"><Link className="button primary" to="/connections/new">Add connection</Link></div>
             : <p>An administrator has to add the first connection.</p>}
@@ -85,6 +85,12 @@ export function NewConnection() {
               Keyphoenix. Keep the default options and do not create a client secret.
             </p>
           )}
+          {connector.id === 'okta' && (
+            <p className="lead">
+              First, open Applications in the Okta Admin Console and create an app integration of the type <em>API Services</em>, only for Keyphoenix.
+              You need a super administrator for the setup.
+            </p>
+          )}
           <Input label="Name" name="name" required maxLength={100} defaultValue={connector.demonstration ? 'Demonstration' : ''} help="How this connection appears in Keyphoenix." />
           <Settings connector={connector} />
         </Form>
@@ -101,7 +107,7 @@ function Settings({ connector, values }: { connector: Connector; values?: Record
         <p className="help">{f.help}</p>
       </div>
     )
-    : <Input key={f.key} label={f.label} help={values && f.fixed ? 'This cannot change. Add a new connection for another one.' : f.help} readOnly={!!values && f.fixed} name={f.key} required={f.required} defaultValue={values?.[f.key]} autoComplete="off" spellCheck={false} className="id" />)
+    : <Input key={f.key} label={f.label} help={values && f.fixed ? 'This cannot change. Add a new connection for another one.' : f.help} readOnly={!!values && f.fixed} name={f.key} required={f.required} placeholder={f.example} defaultValue={values?.[f.key]} autoComplete="off" spellCheck={false} className="id" />)
 }
 
 export function ConnectionPage() {
@@ -142,20 +148,14 @@ export function ConnectionPage() {
 
       {active && !works && (
         <section>
-          <h2>Finish the setup in Entra</h2>
+          <h2>Finish the setup in {providerName(connector)}</h2>
           <ol className="steps">
-            <li>
-              <h3>Upload Keyphoenix’s certificate</h3>
-              <p>In the app registration, open Certificates &amp; secrets, then Certificates, and upload this file. It is public. The matching private key stays in Keyphoenix, encrypted.</p>
-              <Download connection={c} certificate={active} />
-            </li>
-            <li>
-              <h3>Allow reading</h3>
-              <p>Under API permissions, add the Microsoft Graph <em>application</em> permission <code>Application.Read.All</code> and grant admin consent. The test then lists optional permissions and what each one adds.</p>
-            </li>
+            {connector.id === 'okta'
+              ? <OktaSteps connection={c} certificate={active} />
+              : <EntraSteps connection={c} certificate={active} />}
             <li>
               <h3>Test the connection</h3>
-              <p>Entra can take a minute to apply the changes.</p>
+              <p>{providerName(connector)} can take a minute to apply the changes.</p>
               {testButton || <p>Ask an operator or administrator to run the test.</p>}
             </li>
           </ol>
@@ -177,12 +177,14 @@ export function ConnectionPage() {
 
       {active && works && (
         <section>
-          <h2>Keyphoenix’s own certificate</h2>
-          <p className="lead">Keyphoenix signs in to Entra with this certificate. It has an expiry date too.</p>
+          <h2>Keyphoenix’s own {credentialName(connector)}</h2>
+          <p className="lead">{connector.public_key_only
+            ? `Keyphoenix signs in to ${providerName(connector)} with this key. ${providerName(connector)} sets no end date for it, so replace it by the date below.`
+            : `Keyphoenix signs in to ${providerName(connector)} with this certificate. It has an expiry date too.`}</p>
           <Lifetime from={active.not_before} until={active.not_after} />
-          <Thumbprint value={active.thumbprint} />
+          {!connector.public_key_only && <Thumbprint value={active.thumbprint} />}
           {pending
-            ? <Pending connection={c} pending={pending} onDone={setData} />
+            ? <Pending connection={c} connector={connector} pending={pending} onDone={setData} />
             : manage && <Renew path={path} onDone={setData} />}
         </section>
       )}
@@ -204,7 +206,7 @@ export function ConnectionPage() {
               <dl>
                 <div><dt>Connector</dt><dd>{connector.name}</dd></div>
                 {connector.fields.map((f) => (
-                  <div key={f.key}><dt>{f.label}</dt><dd className={f.format === 'guid' ? 'id' : ''}>{f.format === 'boolean' ? (c.config[f.key] === 'true' ? 'Yes' : 'No') : c.config[f.key]}</dd></div>
+                  <div key={f.key}><dt>{f.label}</dt><dd className={f.format === 'boolean' ? '' : 'id'}>{f.format === 'boolean' ? (c.config[f.key] === 'true' ? 'Yes' : 'No') : c.config[f.key]}</dd></div>
                 ))}
               </dl>
               <div className="actions">
@@ -216,7 +218,7 @@ export function ConnectionPage() {
           <Confirm open={removing} title={`Remove ${c.name}?`} action="Remove connection" busyLabel="Removing…" onClose={() => setRemoving(false)}
             onConfirm={async () => { await api('DELETE', path); navigate('/') }}>
             <p>Keyphoenix deletes its key and everything it knows from this connection. The audit log stays.
-              {active && ' Nothing changes in Entra, so delete the app registration there yourself.'}</p>
+              {active && ` Nothing changes in ${providerName(connector)}, so delete Keyphoenix’s application there yourself.`}</p>
           </Confirm>
         </section>
       )}
@@ -224,10 +226,55 @@ export function ConnectionPage() {
   )
 }
 
+// "Microsoft Entra ID" is too long inside a sentence.
+const providerName = (c: Connector) => (c.id === 'entra' ? 'Entra' : c.name)
+const credentialName = (c: Connector) => (c.public_key_only ? 'key' : 'certificate')
+
+type StepsProps = { connection: Connection; certificate: Certificate }
+
+function EntraSteps({ connection, certificate }: StepsProps) {
+  return (
+    <>
+      <li>
+        <h3>Upload Keyphoenix’s certificate</h3>
+        <p>In the app registration, open Certificates &amp; secrets, then Certificates, and upload this file. It is public. The matching private key stays in Keyphoenix, encrypted.</p>
+        <Download connection={connection} certificate={certificate} />
+      </li>
+      <li>
+        <h3>Allow reading</h3>
+        <p>Under API permissions, add the Microsoft Graph <em>application</em> permission <code>Application.Read.All</code> and grant admin consent. The test then lists optional permissions and what each one adds.</p>
+      </li>
+    </>
+  )
+}
+
+function OktaSteps({ connection, certificate }: StepsProps) {
+  const secrets = connection.config.client_credentials === 'true'
+  return (
+    <>
+      <li>
+        <h3>Add Keyphoenix’s public key</h3>
+        <p>On the application’s General tab, edit Client Credentials and choose <em>Public key / Private key</em>. Save keys in Okta, add a key, and paste the contents of this file. It is public. The matching private key stays in Keyphoenix, encrypted.</p>
+        <a className="button" href={certificatePath(connection, certificate)} download>Download public key</a>
+      </li>
+      <li>
+        <h3>Allow reading</h3>
+        <p>On the Okta API Scopes tab, grant <code>okta.apps.read</code>. You can also grant <code>okta.roles.read</code>, so that the test can check Keyphoenix’s role. Grant nothing that ends in <code>manage</code>.</p>
+      </li>
+      <li>
+        <h3>Assign a role</h3>
+        <p>Create a custom administrator role that allows <em>View applications and their details</em>{secrets && <> and <em>View client credentials</em></>}, for all applications. Assign it on the application’s Admin roles tab. Do not use Super Administrator.</p>
+      </li>
+    </>
+  )
+}
+
+const certificatePath = (connection: Connection, certificate: Certificate) => `/api/v1/connections/${connection.id}/certificates/${certificate.id}`
+
 function Download({ connection, certificate }: { connection: Connection; certificate: Certificate }) {
   return (
     <>
-      <a className="button" href={`/api/v1/connections/${connection.id}/certificates/${certificate.id}`} download>Download certificate</a>
+      <a className="button" href={certificatePath(connection, certificate)} download>Download certificate</a>
       <Thumbprint value={certificate.thumbprint} />
     </>
   )
@@ -249,19 +296,21 @@ function Renew({ path, onDone }: { path: string; onDone: (c: Connection) => void
   )
 }
 
-function Pending({ connection, pending, onDone }: { connection: Connection; pending: Certificate; onDone: (c: Connection) => void }) {
+function Pending({ connection, connector, pending, onDone }: { connection: Connection; connector: Connector; pending: Certificate; onDone: (c: Connection) => void }) {
   const { busy, error, run } = useAction()
   const manage = useCan('connections.manage')
   return (
     <div className="pending">
       <h3>A replacement is ready</h3>
-      <p>Upload it in Entra next to the current one, then switch. Keyphoenix signs in with the new certificate first, and keeps the current one if that fails.</p>
-      <Download connection={connection} certificate={pending} />
+      <p>Add it in {providerName(connector)} next to the current one, then switch. Keyphoenix signs in with the new {credentialName(connector)} first, and keeps the current one if that fails.</p>
+      {connector.public_key_only
+        ? <a className="button" href={certificatePath(connection, pending)} download>Download public key</a>
+        : <Download connection={connection} certificate={pending} />}
       <Problem>{error}</Problem>
       {manage && (
         <button className="primary" disabled={busy}
           onClick={() => void run(async () => onDone(await api<Connection>('POST', `/connections/${connection.id}/certificates/activate`)))}>
-          {busy ? 'Testing the new certificate…' : 'Switch to the new certificate'}
+          {busy ? `Testing the new ${credentialName(connector)}…` : `Switch to the new ${credentialName(connector)}`}
         </button>
       )}
     </div>
@@ -270,7 +319,7 @@ function Pending({ connection, pending, onDone }: { connection: Connection; pend
 
 const outcomeText: Record<Outcome, string> = {
   passed: 'Works', missing_permission: 'No permission', license_required: 'Needs a license',
-  attention: 'More than needed', failed: 'Failed', skipped: 'Not tested',
+  attention: 'Check this', failed: 'Failed', skipped: 'Not tested',
 }
 
 function Checks({ run }: { run: CheckRun }) {
@@ -301,7 +350,7 @@ function Checks({ run }: { run: CheckRun }) {
                       {c.outcome === 'passed' && <p>{c.detail}</p>}
                       <p><code>{c.call}</code></p>
                       {c.permission && <p>Permission: <code>{c.permission}</code></p>}
-                      {c.docs_url && <p><a href={c.docs_url} target="_blank" rel="noreferrer">Microsoft’s documentation</a></p>}
+                      {c.docs_url && <p><a href={c.docs_url} target="_blank" rel="noreferrer">The provider’s documentation</a></p>}
                     </details>
                   )}
                 </div>
