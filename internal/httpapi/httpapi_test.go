@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/tkingovr/keyphoenix/internal/alert"
 	"github.com/tkingovr/keyphoenix/internal/audit"
 	"github.com/tkingovr/keyphoenix/internal/auth"
 	"github.com/tkingovr/keyphoenix/internal/connection"
@@ -32,6 +34,7 @@ import (
 	"github.com/tkingovr/keyphoenix/internal/connector/demo"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra"
 	"github.com/tkingovr/keyphoenix/internal/connector/entra/entrasim"
+	"github.com/tkingovr/keyphoenix/internal/inventory"
 	"github.com/tkingovr/keyphoenix/internal/scan"
 	"github.com/tkingovr/keyphoenix/internal/secretbox"
 	"github.com/tkingovr/keyphoenix/internal/store/storetest"
@@ -84,9 +87,14 @@ func start(t *testing.T) *env {
 	t.Cleanup(func() { cancel(); <-done })
 	connections := connection.New(db, log, registry)
 	runner := scan.NewRunner(db, log, registry, worker)
-	s := &Server{Scans: scan.New(db, log, registry), DB: db, Auth: auth.New(db, log, setupToken), Connections: connections, Registry: registry, Log: log,
+	alerts, err := alert.New(db, log, storetest.Keyring(t, db, secretbox.AlertChannels))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Alerts: alerts, Scans: scan.New(db, log, registry), DB: db, Auth: auth.New(db, log, setupToken), Connections: connections, Registry: registry, Log: log,
 		Checkpoints: func() ([]audit.Checkpoint, error) { return nil, nil }, PublicOrigin: "https://kp.example",
 		Pages: fstest.MapFS{"index.html": {Data: []byte("<title>Keyphoenix</title>")}}}
+	s.Inventory = inventory.New(db, log, registry)
 	h, err := s.Handler()
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +218,8 @@ func TestAccessRules(t *testing.T) {
 			return true
 		}
 		role, token := strings.CutSuffix(who, " token")
-		if token && (a.person || a.perm == auth.ManageUsers || a.perm == auth.ManageConnections || a.perm == auth.ApproveChanges) {
+		if token && (a.person || a.perm == auth.ManageUsers || a.perm == auth.ManageConnections || a.perm == auth.ApproveChanges ||
+			a.perm == auth.AcknowledgeAlerts || a.perm == auth.ManageAlerts) {
 			return false
 		}
 		if role, view := strings.CutSuffix(role, " view"); view {
@@ -609,6 +618,57 @@ func TestScanThroughTheAPI(t *testing.T) {
 	}
 }
 
+func TestInventoryThroughTheAPI(t *testing.T) {
+	e := start(t)
+	admin := e.setup()
+	path := "/connections/" + admin.must("POST", "/connections", m{"connector": "demo", "name": "Demo"})["id"].(string)
+	admin.must("POST", path+"/scans", nil)
+	if ran, err := e.runner.RunNext(context.Background()); err != nil || !ran {
+		t.Fatal(ran, err)
+	}
+	viewer := e.user(admin, "viewer")
+	page := viewer.must("GET", "/credentials?limit=2&offset=1&sort=application", nil)
+	list := page["credentials"].([]any)
+	if len(list) != 2 || page["total"] != 6.0 {
+		t.Fatalf("page: %v", page)
+	}
+	id := list[0].(m)["id"].(string)
+	if got := viewer.must("GET", "/credentials/"+id, nil); got["id"] != id || got["siblings"] == nil {
+		t.Errorf("one record: %v", got)
+	}
+	if status, _ := viewer.call("GET", fill("/credentials/{id}"), nil); status != 404 {
+		t.Errorf("an unknown credential: %d", status)
+	}
+	for _, query := range []string{"?limit=0", "?limit=201", "?offset=-1", "?knd=certificate", "?kind=password", "?sort=id;drop", "?q=%00", "?kind=certificate&kind=certificate",
+		"/export", "/export?format=xlsx", "/export?format=csv&limit=1"} {
+		if status, _ := viewer.call("GET", "/credentials"+query, nil); status != 422 {
+			t.Errorf("GET /credentials%s: %d", query, status)
+		}
+	}
+
+	resp, err := viewer.http.Get(e.url + apiPrefix + "/credentials/export?format=csv&kind=client_secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || strings.Count(string(body), "\r\n") != 4 || !strings.Contains(resp.Header.Get("Content-Disposition"), ".csv") ||
+		resp.Header.Get("Content-Type") != "text/csv; charset=utf-8" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("export: %d %v\n%s", resp.StatusCode, resp.Header, body)
+	}
+	if events := fmt.Sprint(admin.must("GET", "/audit/events?limit=5", nil)); !strings.Contains(events, "inventory.exported") {
+		t.Error("the export is missing from the audit log")
+	}
+	limited := false
+	for range 7 {
+		status, _ := viewer.call("GET", "/credentials/export?format=json", nil)
+		limited = limited || status == 429
+	}
+	if !limited {
+		t.Error("exports are not limited")
+	}
+}
+
 func TestOpenAPIMatchesRoutes(t *testing.T) {
 	documented := map[string]bool{}
 	path := ""
@@ -646,5 +706,39 @@ func TestSecurityHeadersAndPages(t *testing.T) {
 	}
 	if status, _ := e.visitor().call("GET", "/nothing", nil); status != 404 {
 		t.Errorf("unknown API address: %d", status)
+	}
+}
+
+func TestAlertRoutes(t *testing.T) {
+	e := start(t)
+	admin := e.setup()
+	viewer := e.user(admin, "viewer")
+	in := m{"kind": "webhook", "name": "ops", "address": "https://hooks.example.com/services/s3cr3t", "receives": "all"}
+	out := admin.must("POST", "/alerts/channels", in)
+	if s, _ := out["signing_secret"].(string); !strings.HasPrefix(s, "whsec_") {
+		t.Errorf("signing secret: %q", s)
+	}
+	if status, _ := admin.call("POST", "/alerts/channels", in); status != 422 {
+		t.Errorf("second channel with the same name: %d", status)
+	}
+	id := out["channel"].(m)["id"].(string)
+	if status, _ := admin.call("POST", "/alerts/channels/"+id+"/tests", nil); status != 200 {
+		t.Errorf("test message: %d", status)
+	}
+	if status, _ := admin.call("POST", "/alerts/channels/"+id+"/tests", nil); status != 409 {
+		t.Errorf("second test message: %d", status)
+	}
+	admin.must("PUT", "/alerts/settings", m{"thresholds": []int{45, 5}, "critical_days": 5, "escalate_hours": 12, "scan_hours": 6})
+	seen := fmt.Sprint(admin.must("GET", "/alerts/channels", nil), viewer.must("GET", "/alerts/messages", nil), viewer.must("GET", "/alerts/settings", nil),
+		viewer.must("GET", "/alerts", nil), admin.must("GET", "/audit/events", nil))
+	if strings.Contains(seen, "s3cr3t") || strings.Contains(seen, "whsec_") {
+		t.Error("a webhook's private details can be read back")
+	}
+	if !strings.Contains(seen, "hooks.example.com") || !strings.Contains(seen, "thresholds:[45 5]") || !strings.Contains(seen, "alert.channel_created") {
+		t.Errorf("missing from the answers: %s", seen)
+	}
+	admin.must("DELETE", "/alerts/channels/"+id, nil)
+	if status, _ := admin.call("DELETE", "/alerts/channels/"+id, nil); status != 404 {
+		t.Errorf("removed twice: %d", status)
 	}
 }

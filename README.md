@@ -2,15 +2,18 @@
 
 Open-source, self-hosted lifecycle management for application credentials. The first release has one job: find the secrets and SAML certificates in a Microsoft Entra tenant, warn before they expire, show what depends on them, and guide an administrator through safe renewal.
 
-**Status: early development.** The foundation works, and scans save what a connector finds. Scanning a Microsoft Entra tenant is built, but tested only against a simulator. Alerts and renewals do not exist yet.
+**Status: early development.** The foundation works, and scans save what a connector finds. You can search and export the result, and alerts warn before it expires. Scanning a Microsoft Entra tenant is built, but tested only against a simulator. Renewals do not exist yet.
 
 | Works now | Not built yet |
 |---|---|
 | Sign-in, four roles, API tokens | Renewal and verification |
-| Read-only connection to Entra, with a test of every call | Expiry alerts |
-| Scans that find applications, secrets, certificates, owners and granted access in Entra | Pages to search and export the inventory |
-| Demonstration connector with made-up data | A map of dependencies |
-| Tamper-evident audit log; provider keys kept out of the web server | Optional AI assistant, reports |
+| Read-only connection to Entra, with a test of every call | A map of dependencies |
+| Scans that find applications, secrets, certificates, owners and granted access in Entra | Optional AI assistant, reports |
+| Demonstration connector with made-up data | |
+| Scheduled scans that fill the inventory and notice changes | |
+| Inventory with search, filters, risk and export | |
+| Alerts by email and webhook, with escalation | |
+| Tamper-evident audit log; provider keys kept out of the web server | |
 
 The Entra connection follows Microsoft's documentation and is tested against a simulator. **It has not been proven against a real tenant.** [docs/entra-graph-calls.md](docs/entra-graph-calls.md) tracks this call by call.
 
@@ -25,7 +28,7 @@ docker compose up --build --detach --wait
 cat secrets/setup_token
 ```
 
-Open <http://localhost:8080> and enter the setup token to create the first administrator. To look around without an Entra tenant, add the **Demonstration** connection and select **Scan now**.
+Open <http://localhost:8080> and enter the setup token to create the first administrator. To look around without an Entra tenant, add the **Demonstration** connection. Its first scan starts within a minute, and what expires soon appears under **Alerts**.
 
 To serve other people, back up or upgrade, read [docs/install.md](docs/install.md).
 

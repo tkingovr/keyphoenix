@@ -1,14 +1,17 @@
 const day = 86_400_000
+/** Whole days until a moment, rounded up. Zero or less means that it has passed. */
+export const daysLeft = (until: string, now = Date.now()) => Math.ceil((Date.parse(until) - now) / day)
+
 const warnings = [90, 60, 30, 14, 7, 1]
 
 /**
  * A certificate's life from start to expiry, with today marked. The last 90
  * days get a third of the width, because that is where the decisions are.
  */
-export function Lifetime({ from, until, now = Date.now() }: { from: string; until: string; now?: number }) {
+export function Lifetime({ from, until, start: startLabel = 'Created', now = Date.now() }: { from: string; until: string; start?: string; now?: number }) {
   const start = Date.parse(from)
   const end = Date.parse(until)
-  const left = Math.ceil((end - now) / day)
+  const left = daysLeft(until, now)
   const position = (daysLeft: number) => {
     const total = (end - start) / day
     const close = Math.min(90, total / 2)
@@ -27,7 +30,7 @@ export function Lifetime({ from, until, now = Date.now() }: { from: string; unti
         <span className="today" style={{ left: `${at}%` }} />
       </div>
       <div className="scale" aria-hidden="true">
-        <span style={{ left: 0 }}>Created</span>
+        <span style={{ left: 0 }}>{startLabel}</span>
         {[90, 30].map((d) => <span key={d} className="mid" style={{ left: `${position(d)}%` }}>{d} days</span>)}
         <span className="end">Expires</span>
       </div>
