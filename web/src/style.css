@@ -123,6 +123,55 @@ td select { min-width: 9.5rem; }
 dl { display: grid; gap: 0.75rem; }
 dt { color: var(--quiet); }
 
+/* Inventory */
+main:has(.wide) { max-width: 78rem; }
+.quick { list-style: none; display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1.5rem; }
+.quick button { font-weight: 400; gap: 0.5rem; border-color: var(--line); }
+.quick strong { font-size: 1.25rem; }
+.quick [aria-pressed='true'] { background: var(--mist); border-color: var(--petrol); }
+.up { margin-bottom: 0.5rem; }
+.filters { display: grid; align-items: end; grid-template-columns: repeat(6, 1fr); gap: 1rem; margin-bottom: 1.5rem; }
+.filters .search { grid-column: 1 / -1; }
+.found { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem 1rem; margin-bottom: 0.75rem; }
+.found .actions { margin-left: auto; }
+.plain { border: 0; padding: 0; text-decoration: underline; text-underline-offset: 0.2em; }
+.plain:hover { background: none; }
+.inventory { min-width: 52rem; }
+.inventory td, .inventory tbody th { vertical-align: top; }
+.inventory tbody th { max-width: 20rem; overflow-wrap: anywhere; }
+.inventory td:nth-child(5) { max-width: 14rem; overflow-wrap: anywhere; }
+.inventory tr:last-child > * { border-bottom: 0; }
+.scroll[aria-busy='true'] { opacity: 0.6; }
+small { display: block; font-size: 0.9375rem; font-weight: 400; color: var(--quiet); }
+.sort { border: 0; padding: 0; min-height: 2rem; color: var(--quiet); }
+.sort:hover { background: none; color: var(--petrol); text-decoration: underline; text-underline-offset: 0.2em; }
+.sort.ascending, .sort.descending { color: var(--ink); }
+.sort::after { content: ''; margin-left: 0.4rem; border: 0.3rem solid transparent; }
+.sort.ascending::after { border-bottom-color: currentColor; transform: translateY(-0.15rem); }
+.sort.descending::after { border-top-color: currentColor; transform: translateY(0.15rem); }
+.urgent { color: var(--ember); font-weight: 650; }
+.gone { color: var(--quiet); }
+.unknown { color: var(--quiet); }
+.risk { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 600; }
+.risk::before { content: ''; width: 1.25rem; height: 0.75rem; border-radius: 2px; border: 1.5px solid currentColor; background: linear-gradient(90deg, currentColor var(--fill), transparent var(--fill)); }
+.risk.low { --fill: 0%; color: var(--quiet); }
+.risk.medium { --fill: 33%; color: var(--warn); }
+.risk.high { --fill: 67%; color: var(--ember); }
+.risk.critical { --fill: 100%; color: var(--bad); }
+.hidden-char { font: 0.8em var(--mono); background: #ffe9d9; color: #7a2b06; border-radius: 3px; padding: 0 0.2em; margin: 0 0.1em; }
+nav.pages { background: none; color: inherit; padding: 0; gap: 1rem; margin-top: -2rem; }
+nav.pages button { color: var(--petrol); border: 1.5px solid var(--petrol); min-height: 2.75rem; padding: 0 1rem; }
+nav.pages button:hover { background: var(--mist); }
+.notice { background: var(--mist); border-radius: 6px; padding: 0.875rem 1rem; margin-bottom: 2rem; }
+.plain-list { list-style: none; display: grid; gap: 0.5rem; }
+.plain-list li { max-width: 65ch; }
+.facts { list-style: none; width: 100%; }
+.facts li { display: grid; grid-template-columns: 12rem 1fr; gap: 0.25rem 1rem; padding: 0.75rem 0; border-top: 1.5px solid var(--line); }
+.facts li > div { min-width: 0; }
+.record { width: 100%; gap: 0; }
+.record div { display: grid; grid-template-columns: 12rem 1fr; gap: 0 1rem; padding: 0.5rem 0; border-top: 1.5px solid var(--line); }
+.record dd { overflow-wrap: anywhere; }
+
 /* Setup steps */
 .steps { list-style: none; counter-reset: step; display: grid; width: 100%; }
 .steps li { counter-increment: step; display: grid; gap: 0.625rem; justify-items: start; padding: 0 0 2rem 3.25rem; position: relative; }
@@ -168,4 +217,7 @@ details p { font-size: 0.9375rem; }
   .rows .when { margin-left: 0; }
   .scale .mid:nth-child(3) { display: none; }
   .pair { grid-template-columns: 1fr; }
+  .facts li, .record div { grid-template-columns: 1fr; }
+  .found .actions { margin-left: 0; }
 }
+@media (max-width: 64rem) { .filters { grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); } }

@@ -1,11 +1,14 @@
 package httpapi
 
 import (
+	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/tkingovr/keyphoenix/internal/auth"
 	"github.com/tkingovr/keyphoenix/internal/connection"
+	"github.com/tkingovr/keyphoenix/internal/inventory"
 )
 
 func (s *Server) health(r *request) (any, error) {
@@ -205,6 +208,55 @@ func (s *Server) listScans(r *request) (any, error) {
 	}
 	scans, err := s.Scans.List(r.Context(), r.principal.Tenant, r.PathValue("id"), int(limit))
 	return map[string]any{"scans": scans}, err
+}
+
+func (s *Server) listCredentials(r *request) (any, error) {
+	filter, err := inventory.ParseFilter(r.URL.RawQuery, "limit", "offset")
+	if err != nil {
+		return nil, err
+	}
+	limit, err := queryInt(r, "limit", 50, 1, 200)
+	if err != nil {
+		return nil, err
+	}
+	offset, err := queryInt(r, "offset", 0, 0, 1<<31)
+	if err != nil {
+		return nil, err
+	}
+	return s.Inventory.List(r.Context(), r.principal.Tenant, filter, int(limit), int(offset))
+}
+
+func (s *Server) getCredential(r *request) (any, error) {
+	return s.Inventory.Get(r.Context(), r.principal.Tenant, r.PathValue("id"))
+}
+
+func (s *Server) exportCredentials(r *request) (any, error) {
+	if !s.exports.allow(r.principal.User.ID) {
+		return nil, errTooMany
+	}
+	filter, err := inventory.ParseFilter(r.URL.RawQuery, "format")
+	if err != nil {
+		return nil, err
+	}
+	format := r.URL.Query().Get("format")
+	file, err := s.Inventory.Export(r.Context(), r.principal.Tenant, r.principal.Actor(), filter, format)
+	if err != nil {
+		return nil, err
+	}
+	contentType := "application/json"
+	if format == "csv" {
+		contentType = "text/csv; charset=utf-8"
+	}
+	h := r.w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Disposition", `attachment; filename="keyphoenix-credentials-`+time.Now().UTC().Format(time.DateOnly)+"."+format+`"`)
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Length", strconv.Itoa(len(file)))
+	_, err = r.w.Write(file)
+	if err != nil {
+		slog.Warn("an export did not reach its reader", "error", err) // too late for an error answer
+	}
+	return written{}, nil
 }
 
 func (s *Server) downloadCertificate(r *request) (any, error) {

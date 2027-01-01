@@ -23,6 +23,31 @@ export type Scan = {
   counts: Record<'applications' | 'credentials' | 'new' | 'changed' | 'returned' | 'missing' | 'gaps', number>
 }
 
+export type Kind = 'client_secret' | 'certificate' | 'saml_signing_certificate'
+export type RiskLevel = 'low' | 'medium' | 'high' | 'critical'
+export type Credential = {
+  id: string; kind: Kind; external_id: string; name: string | null; thumbprint: string | null
+  valid_from: string | null; expires_at: string | null; signing: boolean | null; environment: string | null
+  application: {
+    id: string; kind: 'app_registration' | 'service_principal'; external_id: string; client_id: string | null; name: string | null
+    managed_by_vendor: boolean; attributes: Record<string, string>
+  }
+  provider: { name: string; demonstration: boolean; connection_id: string; connection: string }
+  owners: { origin: 'discovered' | 'manual'; external_id: string | null; name: string | null; contact: string | null; source_call: string | null }[]
+  dependencies: { kind: string; name: string; origin: 'discovered' | 'manual'; status: 'inferred' | 'confirmed'; evidence: string }[]
+  risk: { level: RiskLevel; reasons: { code: string; text: string }[] } | null
+  renewal_status: 'none_seen' | 'longer_exists'
+  renewal_methods: { capability: string; level: Capability['level']; reason?: string }[]
+  source_call: string; first_seen_at: string; last_seen_at: string; missing_since: string | null
+}
+export type CredentialDetail = Credential & {
+  siblings: Pick<Credential, 'id' | 'kind' | 'name' | 'expires_at' | 'signing' | 'missing_since'>[]
+}
+export type CredentialPage = {
+  credentials: Credential[]; total: number
+  summary: Record<'present' | 'expired' | 'within_30_days' | 'without_owner' | 'missing', number>
+}
+
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
     super(message)
@@ -33,7 +58,7 @@ export class ApiError extends Error {
 let onSignedOut = () => {}
 export const whenSignedOut = (fn: () => void) => { onSignedOut = fn }
 
-export async function api<T = void>(method: string, path: string, body?: unknown): Promise<T> {
+async function send(method: string, path: string, body?: unknown): Promise<Response> {
   let resp: Response
   try {
     resp = await fetch('/api/v1' + path, {
@@ -44,12 +69,26 @@ export async function api<T = void>(method: string, path: string, body?: unknown
   } catch {
     throw new ApiError(0, 'offline', 'The server cannot be reached. Check your connection and try again.')
   }
-  if (resp.status === 204) return undefined as T
-  const data = await resp.json().catch(() => null)
   if (!resp.ok) {
+    const data = await resp.json().catch(() => null)
     const error = data?.error ?? { code: 'unknown', message: `The server answered with an error (${resp.status}).` }
     if (error.code === 'sign_in_required') onSignedOut()
     throw new ApiError(resp.status, error.code, error.message)
   }
-  return data as T
+  return resp
+}
+
+export async function api<T = void>(method: string, path: string, body?: unknown): Promise<T> {
+  const resp = await send(method, path, body)
+  return (resp.status === 204 ? undefined : await resp.json().catch(() => null)) as T
+}
+
+/** Saves a file from the API under the name that the server gives it. */
+export async function download(path: string) {
+  const resp = await send('GET', path)
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(await resp.blob())
+  link.download = /filename="([^"]+)"/.exec(resp.headers.get('Content-Disposition') ?? '')?.[1] ?? 'export'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
 }

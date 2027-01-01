@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, NavLink, Route, Routes } from 'react-router'
 import { ApiError, api, whenSignedOut, type Session } from './api'
 import { ConnectionPage, Connections, NewConnection } from './connections'
+import { CredentialPageView, Credentials } from './credentials'
 import { Account, People } from './people'
 import { SessionContext } from './session'
 import { Form, Input, Problem, message } from './ui'
@@ -41,6 +42,7 @@ function App() {
       <a className="skip" href="#main">Skip to content</a>
       <nav aria-label="Main">
         <Link className="brand" to="/"><Mark />Keyphoenix</Link>
+        <NavLink to="/credentials">Credentials</NavLink>
         <NavLink to="/" end className={({ isActive }) => (isActive || location.pathname.startsWith('/connections') ? 'active' : '')}>Connections</NavLink>
         {can('users.manage') && <NavLink to="/people">People</NavLink>}
         <NavLink to="/account" className="account">{session.user.display_name}</NavLink>
@@ -51,6 +53,8 @@ function App() {
           <Route path="/" element={<Connections />} />
           <Route path="/connections/new" element={<NewConnection />} />
           <Route path="/connections/:id" element={<ConnectionPage />} />
+          <Route path="/credentials" element={<Credentials />} />
+          <Route path="/credentials/:id" element={<CredentialPageView />} />
           <Route path="/people" element={<People />} />
           <Route path="/account" element={<Account session={session} />} />
           <Route path="*" element={<><h1>Page not found</h1><p><Link to="/">Go to connections</Link></p></>} />
